@@ -1671,10 +1671,6 @@ class SyncService extends Service {
         for (final e in onDisk)
           (seq: (e.key as num).toInt(), row: MessageRecord.fromJson(_coerce(e.value))),
       ];
-      final newer = [
-        for (final e in existing)
-          if (isNewer(e.row)) e.row,
-      ];
       final List<MessageRecord> rows;
       final List<MessageRecord> superseded;
       final int frontier;
@@ -1682,13 +1678,40 @@ class SyncService extends Service {
       // prefix for a delta, at the beginning for a full replay.
       var replayedFrom = 0;
       if (!h.isDelta) {
-        // A pending bubble is the app's own, unconfirmed copy of something the
-        // reply cannot describe yet: it is preserved below, never superseded.
-        superseded = [
-          for (final e in existing)
-            if (!isNewer(e.row) && !e.row.pending) e.row,
-        ];
-        rows = [...replayed, ...newer];
+        // The reply was built on the Pi AFTER this device asked, so a row
+        // written during the round trip CAN be in it — trusting the request
+        // time alone kept those rows AND the reply's copy of them, doubling the
+        // tail of the transcript. Pair the existing rows against the reply by
+        // content instead (the delta path's rule): a row the reply brings back
+        // is superseded by the reply's copy, however new it is. A row the reply
+        // does not bring back stays when it is newer than the request — its
+        // event persisted after the reply was built, the live tail of an
+        // in-flight turn — and is superseded otherwise. A pending bubble is
+        // the app's own, unconfirmed copy: it is preserved below, never
+        // superseded — the echo that confirms it keys on the app's id, and a
+        // replacement would leave the echo writing a second row.
+        final brought = _contentRows(replayed);
+        final keptNewer = <MessageRecord>[];
+        superseded = <MessageRecord>[];
+        for (final e in existing) {
+          final row = e.row;
+          if (row.pending) continue;
+          final twin = _claimedBy(row, brought);
+          if (twin != null) {
+            // The reply's copy stands in for the live one — carrying over what
+            // only the live row knew (a tool's name and args, see [_adopt]).
+            final at = replayed.indexOf(twin);
+            if (at >= 0) replayed[at] = _adopt(row, twin);
+            superseded.add(row);
+            continue;
+          }
+          if (isNewer(row)) {
+            keptNewer.add(row);
+          } else {
+            superseded.add(row);
+          }
+        }
+        rows = [...replayed, ...keptNewer];
         frontier = replayed.length;
       } else {
         // A delta carries only what the Pi sent after the cursor this device
@@ -1754,13 +1777,24 @@ class SyncService extends Service {
           (anchored[anchor] ??= []).insert(0, tail[i]);
         }
         rows = [...folded.kept];
+        // The frontier covers the reply's OWN rows and nothing else: a live row
+        // the reply could not cover (its event persisted after the Pi built the
+        // reply) is provisional — it stays past the frontier so the NEXT reply
+        // pairs it with the copy it re-delivers. Advancing the frontier over it
+        // instead claimed the row as replayed; the next reply's copy of it then
+        // got past the id fold (a live row keeps the app's id, the reply names
+        // it `sync_<ts>`) and was appended on top of it — the duplicated tail.
+        var frontierAt = rows.length + fresh.length;
         for (var i = 0; i <= fresh.length; i++) {
           final survivors = anchored[i];
-          if (survivors != null) rows.addAll(survivors);
+          if (survivors != null) {
+            frontierAt = math.min(frontierAt, rows.length);
+            rows.addAll(survivors);
+          }
           if (i < fresh.length) rows.add(fresh[i]);
         }
         superseded = replaced;
-        frontier = rows.length;
+        frontier = frontierAt;
         replayedFrom = kept.length;
       }
       await _reconcileHistoryLocked(
