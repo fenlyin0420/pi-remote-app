@@ -506,6 +506,15 @@ class ChatViewModel extends ViewModel<ChatState> {
     await actions.runBash(command, excludeFromContext: excludeFromContext);
   }
 
+  /// Stops a running `!shell` command by its card's tool call id. The card
+  /// then reports the outcome (`[killed]` + partial output) on the normal
+  /// tool stream. Errors (offline) are rethrown for the page to toast.
+  Future<void> cancelBash(String toolCallId) async {
+    final actions = _actions;
+    if (actions == null) return;
+    await actions.cancelBash(toolCallId);
+  }
+
   // --- Session picker (plan/59) ---
 
   /// The stored sessions of this room's cwd (newest first). Throws

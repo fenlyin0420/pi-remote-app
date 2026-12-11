@@ -48,6 +48,7 @@ class _FakeChannel implements IChannel, IControlLink {
 class _FakeActions implements IActionsRepository {
   final List<String> commands = [];
   final List<({String command, bool exclude})> bashes = [];
+  final List<String> bashCancels = [];
   Object? runError;
   Object? listError;
   List<WireCommand> catalogue = const [];
@@ -62,6 +63,12 @@ class _FakeActions implements IActionsRepository {
   Future<void> runBash(String command, {bool excludeFromContext = false}) async {
     if (runError != null) throw runError!;
     bashes.add((command: command, exclude: excludeFromContext));
+  }
+
+  @override
+  Future<void> cancelBash(String toolCallId) async {
+    if (runError != null) throw runError!;
+    bashCancels.add(toolCallId);
   }
 
   @override

@@ -77,6 +77,9 @@ class _FakeRepo implements IActionsRepository {
   Future<void> runBash(String command, {bool excludeFromContext = false}) async {}
 
   @override
+  Future<void> cancelBash(String toolCallId) async {}
+
+  @override
   Future<List<WireCommand>> listCommands({bool forceRefresh = false}) async =>
       const [];
 

@@ -41,6 +41,7 @@ class MessageList extends StatefulWidget {
     required this.loadAttachmentBytes,
     required this.onLoadAttachment,
     required this.onSaveAttachment,
+    this.onCancelBash,
     this.loadSentImageBytes,
     this.showMeta = true,
     this.hideThinking = false,
@@ -49,6 +50,10 @@ class MessageList extends StatefulWidget {
   final List<ChatMessage> messages;
   final StreamingMessage? streaming;
   final void Function(String, ApproveDecision) onDecide;
+
+  /// Stops a running `bash` command by its tool call id (the stop button on
+  /// the card). Null hides the button — e.g. while actions are disabled.
+  final void Function(String toolCallId)? onCancelBash;
 
   /// LOCAL (fenlyin): per-room caption toggle — when true, every row with a
   /// timestamp gets the small "yyyy-MM-dd HH:mm:ss · model" line under it.
@@ -355,6 +360,7 @@ class MessageListState extends State<MessageList> {
                   ToolEvent() => ToolRequestCard(
                     tool: msg,
                     onDecide: widget.onDecide,
+                    onCancelBash: widget.onCancelBash,
                     attachments: nestedByToolCall[msg.toolCallId] ?? const [],
                     loadAttachmentBytes: widget.loadAttachmentBytes,
                     onLoadAttachment: widget.onLoadAttachment,

@@ -488,6 +488,98 @@ void main() {
     });
   });
 
+  // A long-running `!cmd` needs an exit: the stop button on a RUNNING bash
+  // card sends the cancel, and the card's own result path reports the outcome.
+  group('stopping a running bash command', () {
+    const runningBash = ToolEvent(
+      id: 'tc1',
+      toolCallId: 'bash_tc1',
+      tool: 'bash',
+      args: {'command': 'sleep 600'},
+    );
+
+    testWidgets('a running bash card offers the stop button', (tester) async {
+      await tester.pumpWidget(
+        _wrap(ToolRequestCard(tool: runningBash, onCancelBash: (_) {})),
+      );
+      expect(find.byKey(const Key('tool-stop-bash')), findsOneWidget);
+    });
+
+    testWidgets('tapping it cancels by tool call id, without folding', (
+      tester,
+    ) async {
+      final cancelled = <String>[];
+      await tester.pumpWidget(
+        _wrap(
+          ToolRequestCard(
+            tool: runningBash,
+            onCancelBash: cancelled.add,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('tool-stop-bash')));
+      await tester.pump();
+      expect(cancelled, ['bash_tc1']);
+      // The stop tap must not also toggle the header's fold.
+      expect(find.byKey(const Key('tool-code-block')), findsNothing);
+    });
+
+    testWidgets('a second tap cannot send a second cancel', (tester) async {
+      final cancelled = <String>[];
+      await tester.pumpWidget(
+        _wrap(
+          ToolRequestCard(
+            tool: runningBash,
+            onCancelBash: cancelled.add,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('tool-stop-bash')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('tool-stop-bash')));
+      await tester.pump();
+      expect(cancelled, ['bash_tc1']);
+    });
+
+    testWidgets('no stop button once the command settled', (tester) async {
+      const done = ToolEvent(
+        id: 'tc1',
+        toolCallId: 'bash_tc1',
+        tool: 'bash',
+        args: {'command': 'ls'},
+        status: ToolEventStatus.completed,
+        result: 'ok',
+      );
+      await tester.pumpWidget(
+        _wrap(ToolRequestCard(tool: done, onCancelBash: (_) {})),
+      );
+      expect(find.byKey(const Key('tool-stop-bash')), findsNothing);
+    });
+
+    testWidgets('no stop button for other tools or without a callback', (
+      tester,
+    ) async {
+      const edit = ToolEvent(
+        id: 'tc2',
+        toolCallId: 'tc2',
+        tool: 'edit',
+        args: {'path': 'lib/a.dart'},
+      );
+      await tester.pumpWidget(_wrap(ToolRequestCard(tool: edit, onCancelBash: (_) {})));
+      expect(
+        find.byKey(const Key('tool-stop-bash')),
+        findsNothing,
+        reason: 'only bash commands are cancellable from the phone',
+      );
+      await tester.pumpWidget(_wrap(const ToolRequestCard(tool: runningBash)));
+      expect(
+        find.byKey(const Key('tool-stop-bash')),
+        findsNothing,
+        reason: 'no callback → no button',
+      );
+    });
+  });
+
   // An image a tool itself produced (a screenshot, a diagram it read) belongs
   // INSIDE this card, and it is NOT part of the fold: the picture is the point
   // of a `computer_screen` call, and hiding it behind a tap would put it back

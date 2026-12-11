@@ -130,6 +130,7 @@ class _FakeUploads implements IUploadService {
 class _FakeActions implements IActionsRepository {
   final List<String> commands = [];
   final List<String> bashes = [];
+  final List<String> bashCancels = [];
   ActionFailure? failure;
 
   @override
@@ -142,6 +143,12 @@ class _FakeActions implements IActionsRepository {
   Future<void> runBash(String command, {bool excludeFromContext = false}) async {
     if (failure != null) throw failure!;
     bashes.add(command);
+  }
+
+  @override
+  Future<void> cancelBash(String toolCallId) async {
+    if (failure != null) throw failure!;
+    bashCancels.add(toolCallId);
   }
 
   @override

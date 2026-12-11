@@ -289,6 +289,13 @@ O composer aceita comandos direto. `text` viaja **verbatim** (com a barra inicia
 // `!cmd` (sem o `!`) → shell no Pi; saída volta como card `bash`
 { "type": "bash_exec", "id": "<uuid>", "command": "git status -sb",
   "exclude_from_context": false, "timeout_ms": 120000 }
+{ "type": "action_ok", "in_reply_to": "<uuid>", "action": "bash_exec" }
+
+// Parar um `bash_exec` em execução (botão stop no card `bash`):
+// aborta o processo (SIGTERM → SIGKILL); o resultado volta no MESMO card
+// como `[killed]` + a saída parcial. Idempotente — cancelar depois de
+// terminado é um no-op.
+{ "type": "bash_cancel", "id": "<uuid>", "tool_call_id": "bash_<uuid do bash_exec>" }
 ```
 
 Três destinos possíveis, decididos no Pi:
@@ -302,6 +309,8 @@ Três destinos possíveis, decididos no Pi:
 Por que o split: `user_message` passa por `pi.sendUserMessage`, que o SDK implementa como `AgentSession.prompt(text, {expandPromptTemplates: false})` — esse flag é o que faz texto do app ser texto. Ele também pula comandos de extensão, skills e templates. E builtins não têm API programática: as 22 vivem no loop do TUI. Então o Pi classifica (nunca o app), e o que ele não consegue rodar ele **recusa explicando** em vez de deixar a linha virar mensagem literal pro modelo.
 
 `bash_exec` não usa RPC: a extensão roda no shell e no cwd do próprio Pi e publica o resultado como um card `bash` normal (mais uma mensagem `custom` — `customType: "bash-exec"`, `display: false` — pro modelo ver a saída no próximo turno, igual ao `!` do TUI; `!!`/`exclude_from_context: true` mantém fora do contexto). Assim `!` funciona em TUI-hosted e daemon.
+
+O `action_ok` do `bash_exec` só significa **despachado** (mesmo contrato do `command_invoke`/`/compact`): o comando roda de forma assíncrona e o resultado chega pelo card `bash` (`tool_result`), nunca pelo ack. Um comando longo não pode estourar o timeout de ação do app (15s) com um toast falso enquanto continua rodando. Para interromper: `bash_cancel` com o `tool_call_id` do card — o child recebe SIGTERM (SIGKILL 5s depois se ignorar), o `pi.exec` resolve com `killed: true` e o card mostra `[killed]` + a saída parcial; um `bash_cancel` que chega depois do fim é um ack no-op.
 
 ### Thinking levels (enum fixo)
 

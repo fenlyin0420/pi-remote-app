@@ -585,6 +585,12 @@ class _ChatPageState extends State<ChatPage> {
           messages: visible,
           streaming: streaming,
           onDecide: (id, decision) => vm.approveTool(id, decision),
+          // Stopping a running `!cmd`: the card reports the outcome on the
+          // normal tool stream; a failure (offline) is the page's to toast.
+          // The viewmodel no-ops without an actions channel, so no gating
+          // here — the button simply does nothing while disconnected.
+          onCancelBash: (toolCallId) =>
+              unawaited(_invoke(context, () => vm.cancelBash(toolCallId))),
           loadAttachmentBytes: vm.attachmentBytes,
           loadSentImageBytes: vm.sentImageBytes,
           onLoadAttachment: vm.loadAttachment,

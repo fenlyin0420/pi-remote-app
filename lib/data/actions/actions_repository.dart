@@ -111,6 +111,12 @@ abstract class IActionsRepository extends Repository {
   /// stays out of the model's context.
   Future<void> runBash(String command, {bool excludeFromContext = false});
 
+  /// Stops a `bash_exec` that is still running, by the tool call id its card
+  /// carries (`bash_<bash_exec id>`). The Pi aborts the child process and the
+  /// card reports the outcome (`[killed]` + partial output). Idempotent: a
+  /// cancel that arrives after the command finished is a no-op ack.
+  Future<void> cancelBash(String toolCallId);
+
   /// The `/` palette's catalogue: builtins the Pi implements plus this
   /// session's extension commands, skills and prompt templates, each flagged
   /// with whether the current room can run it. Cached per (peer, room).
@@ -407,6 +413,13 @@ class ActionsRepository extends Repository implements IActionsRepository {
         command: command,
         excludeFromContext: excludeFromContext,
       ),
+    );
+  }
+
+  @override
+  Future<void> cancelBash(String toolCallId) async {
+    await _dispatch<void>(
+      (id) => BashCancel(id: id, toolCallId: toolCallId),
     );
   }
 

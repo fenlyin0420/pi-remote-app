@@ -612,6 +612,28 @@ void main() {
       s.cm.dispose();
     });
 
+    test('cancelBash() carries the tool call id on the wire', () async {
+      final s = await _setup();
+      final future = s.repo.cancelBash('bash_018f9c2d');
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      final sent = s.ch.sent.single as BashCancel;
+      expect(sent.toolCallId, 'bash_018f9c2d');
+      expect(sent.toJson(), {
+        'type': 'bash_cancel',
+        'id': sent.id,
+        'tool_call_id': 'bash_018f9c2d',
+      });
+      s.ch.push(
+        ActionOk(
+          inReplyTo: sent.id,
+          action: ActionName.bashCancel,
+          rawAction: 'bash_cancel',
+        ),
+      );
+      await future;
+      s.cm.dispose();
+    });
+
     test('listCommands() parses the catalogue and caches it per session', () async {
       final s = await _setup();
       final first = s.repo.listCommands();

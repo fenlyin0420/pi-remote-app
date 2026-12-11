@@ -821,6 +821,7 @@ enum ActionName {
   // demultiplexes by `in_reply_to`.
   commandInvoke('command_invoke'),
   bashExec('bash_exec'),
+  bashCancel('bash_cancel'),
   listCommands('list_commands'),
   // Session picker (plan/59) — the room info panel lists the stored
   // sessions of this room's cwd and continues any of them.
@@ -1113,6 +1114,25 @@ class BashExec extends ClientMessage {
     'command': command,
     if (excludeFromContext) 'exclude_from_context': true,
     if (timeoutMs != null) 'timeout_ms': timeoutMs,
+  };
+}
+
+/// Command channel — stops a `bash_exec` that is still running (the stop
+/// button on its card). The Pi aborts the child process and the outcome lands
+/// on the same card as its result (`[killed]` + the partial output). The
+/// `action_ok` that answers it only means "dispatched", like every other
+/// action: a long command never trips the app's action timeout while it runs.
+/// Idempotent — cancelling after the command finished is a no-op ack.
+class BashCancel extends ClientMessage {
+  final String id;
+  final String toolCallId;
+  BashCancel({required this.id, required this.toolCallId});
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'bash_cancel',
+    'id': id,
+    'tool_call_id': toolCallId,
   };
 }
 

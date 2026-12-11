@@ -37,6 +37,11 @@ class ToolRequestCard extends StatefulWidget {
   final ToolEvent tool;
   final void Function(String toolCallId, ApproveDecision decision)? onDecide;
 
+  /// Stops a running `bash` command (the card's stop button). The outcome
+  /// arrives on the normal tool stream as the card's result (`[killed]` +
+  /// partial output). Null hides the button.
+  final void Function(String toolCallId)? onCancelBash;
+
   /// Images this very tool's result carried (a screenshot, a diagram the tool
   /// read), rendered INSIDE the card — the timeline gives them no row of their
   /// own. Empty for every other tool.
@@ -53,6 +58,7 @@ class ToolRequestCard extends StatefulWidget {
     super.key,
     required this.tool,
     this.onDecide,
+    this.onCancelBash,
     this.attachments = const [],
     this.loadAttachmentBytes,
     this.onLoadAttachment,
@@ -66,6 +72,20 @@ class ToolRequestCard extends StatefulWidget {
 class _ToolRequestCardState extends State<ToolRequestCard> {
   bool _expanded = false;
   bool _restored = false;
+
+  /// The stop button was tapped and the cancel is on its way. Kept until the
+  /// result lands (the card leaves RUNNING), so a double tap cannot send a
+  /// second frame — and a process that ignores SIGTERM for its 5s grace
+  /// window does not look unresponsive.
+  bool _stopSent = false;
+
+  /// Whether this card offers a stop: a `bash` command that is still running.
+  bool get _canStop {
+    if (widget.onCancelBash == null) return false;
+    if (tool.tool.toLowerCase() != 'bash') return false;
+    return tool.status == ToolEventStatus.pending ||
+        tool.status == ToolEventStatus.allowed;
+  }
 
   ToolEvent get tool => widget.tool;
 
@@ -379,6 +399,30 @@ class _ToolRequestCardState extends State<ToolRequestCard> {
             ),
           ),
           const Spacer(),
+          if (_canStop) ...[
+            GestureDetector(
+              key: const Key('tool-stop-bash'),
+              // The child wins the hit test, so stopping never also toggles
+              // the fold.
+              onTap: _stopSent
+                  ? null
+                  : () {
+                      setState(() => _stopSent = true);
+                      widget.onCancelBash!(tool.toolCallId);
+                    },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Icon(
+                  LucideIcons.square,
+                  size: 13,
+                  color: _stopSent
+                      ? context.colors.muted
+                      : context.colors.error,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
           Text(
             statusLabel,
             style: TextStyle(
