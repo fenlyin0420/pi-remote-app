@@ -2,7 +2,6 @@ import 'package:app/data/actions/actions_repository.dart';
 import 'package:app/data/preferences/preferences.dart';
 import 'package:app/data/transport/connection_manager.dart'
     show ConnectionManager, StatusOnline;
-import 'package:app/data/transport/epk_encoding.dart';
 import 'package:app/domain/value_objects/session_label.dart';
 import 'package:app/pairing/storage.dart';
 import 'package:app/protocol/protocol.dart' show RoomInfo;
@@ -39,7 +38,7 @@ class HomePage extends StatelessWidget {
     final isZeroState = switch (state) {
       HomeLoading() => false,
       HomeNoPeer() => true,
-      HomeList() => state.items(normalizeEpk: toStandardB64).isEmpty,
+      HomeList() => vm.onlineItems.isEmpty,
     };
     final shell = context.read<ShellLayout>();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -281,46 +280,21 @@ class HomePage extends StatelessWidget {
     HomeViewModel vm,
     HomeList state,
   ) {
-    final counts = vm.counts;
-    // Globally empty (paired Pi, no rooms at all): keep the original lonely
-    // state and DON'T show the tabs — there's nothing to filter.
-    if (counts.all == 0) {
+    // Home lists the sessions LIVE on the relay right now; a paired Pi
+    // with nothing running gets the lonely empty state.
+    final visible = vm.onlineItems;
+    if (visible.isEmpty) {
       return const SliverFillRemaining(
         hasScrollBody: false,
         child: _LonelyEmptyState(),
       );
     }
 
-    // Plan-38 Fase 3 — presence filter at the top of the list. Pure view:
-    // tapping a tab only swaps `state.filter` → `vm.visibleItems` re-derives.
-    final tabs = SliverToBoxAdapter(
-      child: HomeFilterTabs(
-        filter: state.filter,
-        counts: counts,
-        onSelected: vm.setFilter,
-      ),
-    );
-
-    final visible = vm.visibleItems;
-    if (visible.isEmpty) {
-      // Items exist, but none match this tab → per-tab empty state beneath
-      // the tabs (which stay visible so the user can switch back).
-      return SliverMainAxisGroup(
-        slivers: [
-          tabs,
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: HomeFilterEmptyState(filter: state.filter),
-          ),
-        ],
-      );
-    }
-
-    // Build the per-peer groups over the VISIBLE items: each group is
+    // Build the per-peer groups over the visible items: each group is
     // [header, tile, tile, …]. Plan-18 follow-up — always include a header
     // even when there's a single Mac, per the mock. A peer with no visible
-    // item in this filter contributes no header (the `lastEpk` cursor only
-    // advances on rows we actually render).
+    // item contributes no header (the `lastEpk` cursor only advances on
+    // rows we actually render).
     final children = <Widget>[];
     String? lastEpk;
     for (final it in visible) {
@@ -330,19 +304,14 @@ class HomePage extends StatelessWidget {
       }
       children.add(_buildItemRowAt(context, vm, state, it));
     }
-    return SliverMainAxisGroup(
-      slivers: [
-        tabs,
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(0, 0, 0, 24),
-          sliver: SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (ctx, i) => children[i],
-              childCount: children.length,
-            ),
-          ),
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(0, 0, 0, 24),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate(
+          (ctx, i) => children[i],
+          childCount: children.length,
         ),
-      ],
+      ),
     );
   }
 

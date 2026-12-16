@@ -429,9 +429,8 @@ void main() {
     );
   });
 
-  group('HomeViewModel — presence filter (plan-38 Fase 3)', () {
-    test('counts / visibleItems split rooms by liveness; setFilter re-derives '
-        'without reloading', () async {
+  group('HomeViewModel — online-only list', () {
+    test('onlineItems keeps only the rooms live on the relay', () async {
       final ch = _ControllableChannel();
       final storage = _FakeStorage([_peerA]);
       final conn = ConnectionManager(
@@ -459,22 +458,8 @@ void main() {
       expect(vm.isRoomLive('epk_A', 'r1'), isTrue);
       expect(vm.isRoomLive('epk_A', 'r2'), isFalse);
 
-      // Counts are independent of the selected tab.
-      expect(vm.counts, (all: 2, online: 1, offline: 1));
-
-      // Default tab is Online → only the live room is visible.
-      expect((vm.state as HomeList).filter, HomeFilter.online);
-      expect(vm.visibleItems.map((i) => i.room.roomId).toList(), ['r1']);
-
-      // Offline → only the cached room.
-      vm.setFilter(HomeFilter.offline);
-      expect((vm.state as HomeList).filter, HomeFilter.offline);
-      expect(vm.visibleItems.map((i) => i.room.roomId).toList(), ['r2']);
-
-      // All → both (sorted), and the counts are unchanged.
-      vm.setFilter(HomeFilter.all);
-      expect(vm.visibleItems.map((i) => i.room.roomId).toList(), ['r1', 'r2']);
-      expect(vm.counts, (all: 2, online: 1, offline: 1));
+      // Home lists the live one only; the cached room never appears.
+      expect(vm.onlineItems.map((i) => i.room.roomId).toList(), ['r1']);
 
       vm.dispose();
       await conn.disconnect();
@@ -482,35 +467,8 @@ void main() {
     });
 
     test(
-      'setFilter is a no-op when the tab is unchanged, and emits exactly once '
-      'when it changes',
-      () async {
-        final storage = _FakeStorage([_peerA]);
-        final prefs = Preferences(_FakeSecureStorage());
-        final vm = HomeViewModel(storage, prefs, _conn(storage: storage));
-        await Future<void>.delayed(Duration.zero);
-
-        expect((vm.state as HomeList).filter, HomeFilter.online);
-        var notifies = 0;
-        vm.addListener(() => notifies++);
-
-        vm.setFilter(HomeFilter.online); // same tab → no emit
-        expect(notifies, 0);
-
-        vm.setFilter(HomeFilter.offline); // changed → one emit
-        expect(notifies, 1);
-        expect((vm.state as HomeList).filter, HomeFilter.offline);
-
-        vm.dispose();
-      },
-    );
-
-    test(
-      'storage notifications (delete/rename/meta refresh → saveRooms) do NOT '
-      'reset the selected tab back to Online — regression: after deleting a '
-      'room, or during an active conversation, the All/Offline tab snapped '
-      'back to Online because _load() emitted a fresh HomeList with the '
-      'default filter',
+      'onlineItems follows the relay: a room that comes back live rejoins '
+      'the list',
       () async {
         final ch = _ControllableChannel();
         final storage = _FakeStorage([_peerA]);
@@ -523,33 +481,26 @@ void main() {
         await conn.connectTo(_peerA);
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        // One live room + one cached/offline room, like after a RoomEnded.
         ch.pushControl(
           const RoomAnnounced(peer: 'epk_A', roomId: 'r1', startedAt: 1),
         );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(vm.onlineItems.map((i) => i.room.roomId).toList(), ['r1']);
+
+        // The Pi re-announces a second room → both are live → both listed.
         ch.pushControl(
           const RoomAnnounced(peer: 'epk_A', roomId: 'r2', startedAt: 2),
         );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(
+          vm.onlineItems.map((i) => i.room.roomId).toList(),
+          ['r1', 'r2'],
+        );
+
+        // r2 ends → it drops out of the list, r1 stays.
         ch.pushControl(const RoomEnded(peer: 'epk_A', roomId: 'r2', sinceTs: 3));
         await Future<void>.delayed(const Duration(milliseconds: 10));
-
-        vm.setFilter(HomeFilter.offline);
-        expect((vm.state as HomeList).filter, HomeFilter.offline);
-
-        // Any PairingStorage write (saveRooms on delete/rename, savePeer on
-        // open) reaches HomeViewModel via notifyListeners → _load(). The
-        // user's tab choice must survive the reload.
-        storage.notifyListeners();
-        await Future<void>.delayed(Duration.zero);
-        expect((vm.state as HomeList).filter, HomeFilter.offline);
-        expect(vm.visibleItems.map((i) => i.room.roomId).toList(), ['r2']);
-
-        // A second notification on the All tab must not reset either.
-        vm.setFilter(HomeFilter.all);
-        storage.notifyListeners();
-        await Future<void>.delayed(Duration.zero);
-        expect((vm.state as HomeList).filter, HomeFilter.all);
-        expect(vm.visibleItems.map((i) => i.room.roomId).toList(), ['r1', 'r2']);
+        expect(vm.onlineItems.map((i) => i.room.roomId).toList(), ['r1']);
 
         vm.dispose();
         await conn.disconnect();
@@ -557,15 +508,49 @@ void main() {
       },
     );
 
-    test('counts / visibleItems are empty-safe outside a HomeList', () {
+    test(
+      'storage notifications (delete/rename/meta refresh → saveRooms) keep '
+      'the live rooms listed — regression: _load() re-emits from the '
+      'ConnectionManager snapshots, so a storage write must not thin the '
+      'list down to whatever the (unsubscribed) storage rooms hold',
+      () async {
+        final ch = _ControllableChannel();
+        final storage = _FakeStorage([_peerA]);
+        final conn = ConnectionManager(
+          factory: (_, _) async => ch,
+          storage: storage,
+          emitDebounce: Duration.zero,
+        );
+        final vm = HomeViewModel(storage, Preferences(_FakeSecureStorage()), conn);
+        await conn.connectTo(_peerA);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        ch.pushControl(
+          const RoomAnnounced(peer: 'epk_A', roomId: 'r1', startedAt: 1),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Any PairingStorage write (saveRooms on delete/rename, savePeer on
+        // open) reaches HomeViewModel via notifyListeners → _load(). The
+        // live room must survive the reload.
+        storage.notifyListeners();
+        await Future<void>.delayed(Duration.zero);
+        expect(vm.onlineItems.map((i) => i.room.roomId).toList(), ['r1']);
+
+        vm.dispose();
+        await conn.disconnect();
+        conn.dispose();
+      },
+    );
+
+    test('onlineItems is empty-safe outside a HomeList', () {
       final storage = _FakeStorage([_peerA]);
       final prefs = Preferences(_FakeSecureStorage());
       final vm = HomeViewModel(storage, prefs, _conn(storage: storage));
 
-      // Synchronously still HomeLoading — the getters must not throw.
+      // Synchronously still HomeLoading — the getter must not throw.
       expect(vm.state, isA<HomeLoading>());
-      expect(vm.counts, (all: 0, online: 0, offline: 0));
-      expect(vm.visibleItems, isEmpty);
+      expect(vm.onlineItems, isEmpty);
 
       vm.dispose();
     });
