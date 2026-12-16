@@ -889,14 +889,18 @@ class HomePage extends StatelessWidget {
     conn.switchRoom(rideRoom);
     try {
       try {
-        // The room's own name disambiguates it from a daemon (or other
-        // forks) that shares the cwd — the Pi kills an ephemeral room
-        // by (cwd, name) and only ever STOPS a daemon (the registration
-        // stays: the daemon registry is manual-only).
-        await actions.deleteRoom(cwd, name: it.room.name);
-        // Removed on the Pi — drop it locally too so the tile leaves Home
-        // immediately instead of waiting for the relay's RoomEnded.
+        // Drop the local cache FIRST: a registered daemon comes straight
+        // back up under supervision, and the relay re-announces it when its
+        // first conn registers — an announce landing BEFORE the local delete
+        // would be overwritten by it and the tile never returns (until the
+        // next app restart replays the room list). Removing first makes any
+        // later announce re-persist the room; an ephemeral kill just ends
+        // with a no-op RoomEnded. The room's own name disambiguates it from
+        // a daemon (or other forks) sharing the cwd — the Pi kills an
+        // ephemeral room by (cwd, name) and only ever STOPS a daemon (the
+        // registration stays: the daemon registry is manual-only).
         await vm.deleteRoom(epk, it.room.roomId);
+        await actions.deleteRoom(cwd, name: it.room.name);
         messenger.showSnackBar(const SnackBar(content: Text('Room deleted')));
       } on ActionFailure catch (e) {
         messenger.showSnackBar(SnackBar(content: Text(e.message)));
