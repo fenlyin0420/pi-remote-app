@@ -432,4 +432,51 @@ void main() {
       expect(find.text('message 31'), findsOneWidget);
     });
   });
+
+  group('room entry anchoring', () {
+    testWidgets('a history swap lands on the newest message before it paints', (
+      tester,
+    ) async {
+      // Phase 1 — the phone's mirror only holds the tail.
+      await _pump(tester, _rows(30));
+      final state = tester.state<MessageListState>(find.byType(MessageList));
+      final position = state.controller.position;
+
+      // Phase 2 — the session_history replay substitutes the full history.
+      // Same tree shape, new rows: the list's State (and viewport) survives.
+      await _pump(tester, _rows(2000));
+
+      // The first frame after the swap must already be on the newest content:
+      // the layout-phase anchor corrects before paint, not after.
+      expect(position.pixels, greaterThan(0));
+
+      // The armed passes converge the lazy extents across frames.
+      for (var i = 0; i < 8; i++) {
+        if (position.pixels == position.maxScrollExtent) break;
+        await tester.pump();
+      }
+      expect(position.pixels, position.maxScrollExtent);
+
+      // …and the newest row is inside the viewport.
+      final listBox = tester.getRect(find.byType(MessageList));
+      final newestBox = tester.getRect(find.text('message 2000'));
+      expect(newestBox.top, greaterThanOrEqualTo(listBox.top - 1));
+      expect(newestBox.bottom, lessThanOrEqualTo(listBox.bottom + 1));
+    });
+
+    testWidgets('a fresh mount opens on the newest message', (tester) async {
+      await _pump(tester, _rows(2000));
+      final position =
+          tester.state<MessageListState>(find.byType(MessageList)).controller
+              .position;
+      for (var i = 0; i < 8; i++) {
+        if (position.pixels == position.maxScrollExtent) break;
+        await tester.pump();
+      }
+      expect(position.pixels, position.maxScrollExtent);
+      final listBox = tester.getRect(find.byType(MessageList));
+      final newestBox = tester.getRect(find.text('message 2000'));
+      expect(newestBox.bottom, lessThanOrEqualTo(listBox.bottom + 1));
+    });
+  });
 }

@@ -88,7 +88,7 @@ class MessageListState extends State<MessageList> {
   static const double _followSlop = 48;
 
   @visibleForTesting
-  final ScrollController controller = ScrollController();
+  final ScrollController controller = _AnchorScrollController();
 
   /// True while the user's finger owns the list. The auto-follow stays out of
   /// the way for the WHOLE gesture: [ScrollController.jumpTo] ends the drag
@@ -98,6 +98,11 @@ class MessageListState extends State<MessageList> {
   /// True while the viewport follows new content. False as soon as the user
   /// scrolls away from the bottom, true again when they come back.
   bool _following = true;
+
+  /// First of two consecutive [_afterLayout] observations of the viewport
+  /// sitting on the newest content — the entry gate only lifts after the
+  /// second, so a converged estimate cannot flip it and then move again.
+  bool _anchorSettled = false;
 
   /// Drives the floating "jump to latest" arrow: set true the moment the
   /// viewport is more than [_followSlop] away from the newest content. A
@@ -146,6 +151,31 @@ class MessageListState extends State<MessageList> {
         last.id != previous?.id) {
       _following = true;
     }
+    // A history swap (`session_history` replay) can rewrite rows above OR
+    // below the viewport between two builds. While the viewport follows the
+    // bottom, re-arm the layout-phase anchor so the first frame after the
+    // swap is already on the newest content — the post-frame [_followBottom]
+    // alone paints one shifted frame first.
+    final contentChanged =
+        widget.messages.length != oldWidget.messages.length ||
+        (widget.messages.isNotEmpty &&
+            oldWidget.messages.isNotEmpty &&
+            last?.id != previous?.id) ||
+        (widget.streaming == null) != (oldWidget.streaming == null);
+    if (contentChanged && _following) {
+      _anchorSettled = false;
+      _armAnchor();
+    }
+  }
+
+  /// Arm the scroll position's bottom anchor for the next layout passes
+  /// (no-op without a position or on a plain controller).
+  void _armAnchor() {
+    if (!controller.hasClients) return;
+    final position = controller.position;
+    if (position is _AnchorScrollPosition) {
+      position.arm();
+    }
   }
 
   @override
@@ -189,6 +219,10 @@ class MessageListState extends State<MessageList> {
       if (n.dragDetails != null) {
         _userDragging = true;
         _following = false;
+        final position = controller.hasClients ? controller.position : null;
+        if (position is _AnchorScrollPosition) {
+          position.disarm();
+        }
       }
     } else if (n is ScrollEndNotification) {
       _userDragging = false;
@@ -211,6 +245,25 @@ class MessageListState extends State<MessageList> {
         final position = controller.position;
         if (position.maxScrollExtent > 0) {
           controller.jumpTo(position.maxScrollExtent);
+        }
+        // Keep the transcript invisible while the layout-phase anchor is
+        // still converging: the first VISIBLE frame must already sit on the
+        // newest content, not on a mid-convergence estimate. The lazy extents
+        // refine across frames (and can move in BOTH directions — an estimate
+        // can overshoot the true bottom), so the anchor re-corrects every
+        // dimension change and the gate only lifts after two consecutive
+        // stable observations. The pass budget bounds the walk.
+        if (position is _AnchorScrollPosition && position.anchorPasses > 0) {
+          if (position.pixels != position.maxScrollExtent) {
+            _anchorSettled = false;
+          } else if (_anchorSettled) {
+            setState(() => _ready = true);
+            return;
+          } else {
+            _anchorSettled = true;
+          }
+          _afterFrame(_afterLayout);
+          return;
         }
       }
       setState(() => _ready = true);
@@ -439,5 +492,90 @@ class MessageListState extends State<MessageList> {
         ],
       ),
     );
+  }
+}
+
+/// A [ScrollController] whose positions re-anchor to the newest content from
+/// inside the layout cycle (see [_AnchorScrollPosition]). Positions are armed
+/// on creation, so even a first mount converges before it becomes visible.
+class _AnchorScrollController extends ScrollController {
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) {
+    return _AnchorScrollPosition(
+      physics: physics,
+      context: context,
+      initialPixels: initialScrollOffset,
+      keepScrollOffset: keepScrollOffset,
+      oldPosition: oldPosition,
+      debugLabel: debugLabel,
+    )..arm();
+  }
+}
+
+/// A [ScrollPosition] that, while armed, moves the viewport onto the newest
+/// content DURING layout — before the frame paints — instead of in a
+/// post-frame callback.
+///
+/// A plain list is laid out from the top, so opening a room means walking the
+/// viewport down to the newest message, and a `session_history` replay that
+/// rewrites rows moves the content under whatever offset the viewport sits
+/// at: with the post-frame [_followBottom] alone, the frame between the
+/// rebuild and the jump paints shifted content (the visible "messages slide
+/// down from the top" on room entry). [RenderViewport] re-runs its sliver
+/// layout within the SAME frame when [correctForNewDimensions] corrects the
+/// offset and returns false, so an anchor applied here paints converged:
+/// every frame after an armed content change is already on the newest
+/// content, and any remaining walk-down converges across the armed layout
+/// passes instead of showing up as motion.
+class _AnchorScrollPosition extends ScrollPositionWithSingleContext {
+  _AnchorScrollPosition({
+    required super.physics,
+    required super.context,
+    double? initialPixels = 0.0,
+    super.keepScrollOffset,
+    super.oldPosition,
+    super.debugLabel,
+  });
+
+  /// Layout passes that may still re-anchor to the newest content.
+  int anchorPasses = 0;
+
+  /// Arm [passes] layout passes of bottom anchoring and request the frames
+  /// needed to converge: a lazy list's extents refine across frames as the
+  /// rows near the viewport are laid out, so one correction is not enough for
+  /// a long history. The budget has to cover the whole walk for a multi
+  /// thousand-row mirror, or the anchor settles a few hundred pixels short.
+  void arm([int passes = 24]) {
+    anchorPasses = passes;
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// A finger owns the viewport: stop re-anchoring under it.
+  void disarm() => anchorPasses = 0;
+
+  @override
+  bool correctForNewDimensions(
+    ScrollMetrics oldPosition,
+    ScrollMetrics newPosition,
+  ) {
+    if (anchorPasses > 0) {
+      anchorPasses--;
+      // Keep frames coming while armed: the extent refines across frames as
+      // the rows near the anchored offset get laid out, and each refinement
+      // needs its own anchor.
+      WidgetsBinding.instance.scheduleFrame();
+      if (newPosition.maxScrollExtent != pixels) {
+        // Both directions: the walk-up lands on an estimate that can overshoot
+        // the true bottom once the rows settle, and the walk-down has to keep
+        // up with a growing history.
+        correctPixels(newPosition.maxScrollExtent);
+        return false; // re-lay out at the anchored offset in this frame
+      }
+    }
+    return super.correctForNewDimensions(oldPosition, newPosition);
   }
 }
