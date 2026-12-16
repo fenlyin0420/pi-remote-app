@@ -639,6 +639,10 @@ class SyncService extends Service {
     // Steering messages should not create a new cursor, because they do not
     // start a fresh assistant turn.
     if (!isSteer && t != null) {
+      // A segment of an earlier turn still open (its agent_done lost) closes
+      // into its row before the new cursor takes the slot — nothing is
+      // dropped by seeding.
+      _closeForeignSegment(t, id);
       _emitStreaming(t, StreamingMessage(inReplyTo: id));
     }
     debugPrint('[msg-send] id=$id text=${_preview(text, imgs, fls.map((f) => MessageFile(name: f.name)).toList())}');
@@ -953,6 +957,7 @@ class SyncService extends Service {
             replyTo: id,
           );
           if (t.streaming?.inReplyTo != id) {
+            _closeForeignSegment(t, id);
             _emitStreaming(t, StreamingMessage(inReplyTo: id));
           }
         }
@@ -1111,8 +1116,12 @@ class SyncService extends Service {
           _setWorking(t, true, preview: _userText(text), replyTo: id);
           // Show the thinking cursor for this turn (foreign-device echo, or the
           // local echo when the send-seed was already cleared). Guarded so it
-          // never wipes a buffer that's already accumulating for this id.
+          // never wipes a buffer that's already accumulating for this id. A
+          // segment of ANOTHER turn still open (its agent_done lost in the
+          // blip) closes into its row first — replacing the slot would drop
+          // its text for good.
           if (t.streaming?.inReplyTo != id) {
+            _closeForeignSegment(t, id);
             _emitStreaming(t, StreamingMessage(inReplyTo: id));
           }
         }
@@ -1849,6 +1858,12 @@ class SyncService extends Service {
   /// embeds a position, and the copy the Pi sends back is capped (see
   /// [_holdsSameReasoning]) — it is the live text's head plus marker text, which
   /// a plain prefix test never recognises.
+  ///
+  /// Answers and reasoning may also meet TRUNCATED: the live buffer cut
+  /// mid-stream (a dropped connection, an `agent_done` that arrived after the
+  /// re-sync) against the replay's whole message, or the reverse. Exact keys
+  /// miss those, so a miss falls through to a prefix match — one row claims
+  /// one reply row either way.
   static MessageRecord? _claimedBy(
     MessageRecord row,
     Map<String, List<MessageRecord>> brought,
@@ -1857,15 +1872,28 @@ class SyncService extends Service {
       final queue = brought[_contentKey(row)];
       if (queue == null) return null;
       final at = queue.indexWhere(
-        (t) => _holdsSameReasoning(row.text, t.text),
+        (t) =>
+            _holdsSameReasoning(row.text, t.text) ||
+            _holdsSameReasoning(t.text, row.text) ||
+            row.text.startsWith(t.text) ||
+            t.text.startsWith(row.text),
       );
       return at < 0 ? null : queue.removeAt(at);
     }
     final key = _contentKey(row);
     if (key == null) return null;
     final queue = brought[key];
-    if (queue == null || queue.isEmpty) return null;
-    return queue.removeAt(0);
+    if (queue != null && queue.isNotEmpty) return queue.removeAt(0);
+    if (row.role == MsgRole.assistant) {
+      for (final entry in brought.entries) {
+        if (!entry.key.startsWith('assistant:')) continue;
+        final at = entry.value.indexWhere(
+          (t) => _sameMessage(t.text, row.text),
+        );
+        if (at >= 0) return entry.value.removeAt(at);
+      }
+    }
+    return null;
   }
 
   /// The marker the Pi appends to a reasoning block it had to cap on the way out
@@ -1952,6 +1980,16 @@ class SyncService extends Service {
   static MessageRecord _adopt(MessageRecord keptRow, MessageRecord replayed) {
     final known = keptRow.tool;
     final again = replayed.tool;
+    if (known == null && again == null) {
+      // Plain rows (assistant / thinking / user …): the longer text is the
+      // more complete copy — an uncapped live block beats the replay's 16 KiB
+      // cap, a fragment cut mid-stream yields to the whole message. Ties go
+      // to the replay: it carries the wire's own fields (an upload's landed
+      // path, the Pi's timestamps).
+      return replayed.text.length >= keptRow.text.length
+          ? replayed
+          : keptRow;
+    }
     if (known == null || again == null) return replayed;
     // A replayed request has no outcome yet; the row that already has one must
     // not go back to looking like it is still running.
@@ -2131,6 +2169,20 @@ class SyncService extends Service {
       if (images.isEmpty) continue;
       rows[i] = row.copyWith(images: await _archiveImages(images, msgsBox: box));
     }
+    // A segment this device was still streaming can BE the copy of a row this
+    // replay just wrote: the Pi persists a message (`message_end` feeds the
+    // sync buffer) BEFORE the app closes its streaming copy (`agent_done` /
+    // the next tool boundary), and a `session_sync` answered inside that
+    // window brings the same text back. The reply's copy lands here; the live
+    // finalize would land a second one on top of it — the answer rendered
+    // twice, or (agent_done lost in a blip, the fragment finalized later from
+    // a stale buffer) its truncated head appended after the full answer, out
+    // of order. Fold the open segment into the replay region's most recent
+    // row of its kind instead: one copy, at the position the Pi wrote, and
+    // the later finalize finds nothing open.
+    if (_activeEpk == epk && _activeRoomId == room) {
+      _absorbOpenSegment(_turn(epk, room), rows, frontier);
+    }
     // Desired ordered state: history (seq = index) then preserved pending.
     final desired = <MessageRecord>[
       for (var i = 0; i < rows.length; i++) rows[i].copyWith(seq: i),
@@ -2222,6 +2274,98 @@ class SyncService extends Service {
     );
     return true;
   }
+
+  /// Folds the room's open streaming segment into a replay-region row (seq <
+  /// [frontier]) when the two are the same message — equal text, or one is a
+  /// truncated copy of the other (the live buffer cut mid-stream, the replay
+  /// cut by the Pi's byte budget). The longer text wins; the segment closes
+  /// as finalized, so whatever comes next (`agent_done`, a meta flip) has
+  /// nothing left to persist.
+  void _absorbOpenSegment(
+    _RoomTurn t,
+    List<MessageRecord> rows,
+    int frontier,
+  ) {
+    final limit = math.min(frontier, rows.length);
+    if (limit <= 0) return;
+    final openThinking = t.streaming?.thinking ?? false;
+    final openText =
+        (t.streaming != null && !openThinking ? t.streaming!.buffer : '') +
+        t.chunkBuffer.toString();
+    final openReasoning =
+        (openThinking ? t.streaming!.buffer : '') + t.thinkingBuffer.toString();
+    if (openText.isNotEmpty) {
+      final at = _lastRowOfKind(rows, limit, MsgRole.assistant);
+      if (at != null && _sameMessage(rows[at].text, openText)) {
+        _absorbInto(rows, at, openText, reasoning: false);
+        _discardStreamingState(t);
+      }
+    } else if (openReasoning.isNotEmpty) {
+      final at = _lastRowOfKind(rows, limit, MsgRole.thinking);
+      if (at != null && _sameReasoning(rows[at].text, openReasoning)) {
+        _absorbInto(rows, at, openReasoning, reasoning: true);
+        _discardStreamingState(t);
+      }
+    }
+  }
+
+  /// Merges the open segment into the row it turns out to be: whichever copy
+  /// carries the WHOLE block wins. Equal texts rewrite nothing.
+  static void _absorbInto(
+    List<MessageRecord> rows,
+    int at,
+    String liveText, {
+    required bool reasoning,
+  }) {
+    final replayed = rows[at].text;
+    String winner;
+    if (!reasoning) {
+      // Plain answer text: the longer copy is the more complete one.
+      winner = liveText.length >= replayed.length ? liveText : replayed;
+    } else {
+      // Reasoning: length cannot decide it — the replay's 16 KiB cap adds a
+      // marker that out-lengths a short-but-full live block. Ask which side
+      // IS the capped form of the other instead (see [_holdsSameReasoning]);
+      // a plain truncation falls back to the longer copy.
+      winner =
+          _holdsSameReasoning(liveText, replayed)
+              ? liveText
+              : (_holdsSameReasoning(replayed, liveText) ||
+                        replayed.startsWith(liveText)
+                  ? replayed
+                  : (liveText.length >= replayed.length
+                        ? liveText
+                        : replayed));
+    }
+    if (winner != replayed) {
+      rows[at] = rows[at].copyWith(text: winner);
+    }
+  }
+
+  static int? _lastRowOfKind(
+    List<MessageRecord> rows,
+    int limit,
+    MsgRole role,
+  ) {
+    for (var i = limit - 1; i >= 0; i--) {
+      if (rows[i].role == role) return i;
+    }
+    return null;
+  }
+
+  /// Two answer texts that are the same message: equal, or one a truncated
+  /// copy of the other.
+  static bool _sameMessage(String a, String b) =>
+      a == b || a.startsWith(b) || b.startsWith(a);
+
+  /// Same reasoning block in either direction — including the replay's
+  /// capped form ([_holdsSameReasoning]) and a plain truncation.
+  static bool _sameReasoning(String a, String b) =>
+      a == b ||
+      _holdsSameReasoning(a, b) ||
+      _holdsSameReasoning(b, a) ||
+      a.startsWith(b) ||
+      b.startsWith(a);
 
   /// The caption's timestamp. `ts` 0 is the mapper's "unknown" sentinel
   /// (timestamp-less session files) — the row must not render "1970-01-01".
@@ -2782,6 +2926,12 @@ class SyncService extends Service {
   // ---------------------------------------------------------------------------
 
   void _applyChunk(_RoomTurn t, String inReplyTo, String delta) {
+    // A delta of a NEW reply while another reply's segment is still open (its
+    // agent_done lost, two turns interleaving): close the open one into its
+    // own row first — the flush below would replace the live slot, and the
+    // session file holds what the Pi persisted, not what the app had not
+    // finalized.
+    _closeForeignSegment(t, inReplyTo);
     // Answer text follows the reasoning block → the reasoning segment is
     // over; persist it as its own row before the text starts.
     _finalizeThinkingSegment(t);
@@ -2793,6 +2943,9 @@ class SyncService extends Service {
   }
 
   void _applyThinking(_RoomTurn t, String inReplyTo, String delta) {
+    // Mirror image of [_applyChunk]: a foreign open segment closes into its
+    // row before the new one takes the slot.
+    _closeForeignSegment(t, inReplyTo);
     // Mirror image: a reasoning block after text closes the text segment.
     _finalizeTextSegment(t);
     // First delta of this reasoning segment: stamp the start. Survives room
@@ -2825,6 +2978,25 @@ class SyncService extends Service {
       _clearSteeringLabels();
     }
     _setWorking(t, false);
+  }
+
+  /// Closes the open segment into its own row when it belongs to a DIFFERENT
+  /// reply than [inReplyTo] — the new reply's cursor/deltas are about to
+  /// replace the live slot, and an un-persisted segment would vanish for good
+  /// (the session file holds what the Pi persisted, not what the app had not
+  /// finalized). Same reply → the segment keeps accumulating, untouched.
+  void _closeForeignSegment(_RoomTurn t, String inReplyTo) {
+    final s = t.streaming;
+    if (s == null) return;
+    if (s.thinking) {
+      if (t.thinkingReplyTo.isNotEmpty && t.thinkingReplyTo != inReplyTo) {
+        _finalizeThinkingSegment(t);
+      }
+    } else {
+      if (t.chunkReplyTo.isNotEmpty && t.chunkReplyTo != inReplyTo) {
+        _finalizeTextSegment(t);
+      }
+    }
   }
 
   /// Drain any coalesced delta sitting in the 16ms buffer into the live slot.

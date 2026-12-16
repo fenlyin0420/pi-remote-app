@@ -414,6 +414,254 @@ void main() {
     s.sync.dispose();
   });
 
+  test('a full replay landing before agent_done does not double the answer',
+      () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync0',
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+        ],
+        eos: true,
+        cursor: '100:aaaa',
+      ),
+    );
+    await _settle();
+
+    // The Pi persists the message BEFORE the app closes its streaming copy:
+    // a reply answered inside that window re-delivers the very text the live
+    // bubble is holding. The reply's copy lands first; the agent_done that
+    // follows must finalize nothing, not pile a second copy on top.
+    final reqId = askForSync(s.ch, s.sync);
+    await s.sync.sendMessage('q2');
+    final localId = s.ch.sent.whereType<UserMessage>().last.id;
+    s.ch.push(UserInput(id: localId, text: 'q2'));
+    s.ch.push(AgentChunk(inReplyTo: localId, delta: 'the answer'));
+    await _settle();
+
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: reqId,
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+          UserInputEvt(ts: 20, id: 'sync_20', text: 'q2'),
+          AgentMessageEvt(ts: 21, inReplyTo: 'sync_20', text: 'the answer'),
+        ],
+        eos: true,
+        cursor: '100:cccc',
+      ),
+    );
+    await _settle();
+    expect(
+      messages(s.epk).map((r) => r.text),
+      ['base', 'q2', 'the answer'],
+    );
+    expect(s.sync.streaming, isNull,
+        reason: 'the open segment IS the reply row — it must close with it');
+
+    s.ch.push(AgentDone(inReplyTo: localId));
+    await _settle();
+    expect(
+      messages(s.epk).map((r) => r.text),
+      ['base', 'q2', 'the answer'],
+      reason: 'agent_done after the replay must not append a second copy',
+    );
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
+  test('reasoning still open when its block is replayed does not double',
+      () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync0',
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+        ],
+        eos: true,
+        cursor: '100:aaaa',
+      ),
+    );
+    await _settle();
+
+    final reqId = askForSync(s.ch, s.sync);
+    await s.sync.sendMessage('q4');
+    final localId = s.ch.sent.whereType<UserMessage>().last.id;
+    s.ch.push(UserInput(id: localId, text: 'q4'));
+    // The live block is full; the replay comes back capped (the Pi's 16 KiB
+    // budget) — the same pairing the history path uses, on the live side.
+    const full = 'think hard about the answer';
+    const capped = 'think hard about…[thinking truncated]';
+    s.ch.push(AgentThinking(inReplyTo: localId, delta: full));
+    await _settle();
+
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: reqId,
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+          UserInputEvt(ts: 20, id: 'sync_20', text: 'q4'),
+          AgentThinkingEvt(ts: 21, inReplyTo: 'sync_20', text: capped),
+        ],
+        eos: true,
+        cursor: '100:dddd',
+      ),
+    );
+    await _settle();
+    s.ch.push(AgentDone(inReplyTo: localId));
+    await _settle();
+
+    final rows = messages(s.epk);
+    final reasoning = rows.where((r) => r.role == MsgRole.thinking).toList();
+    expect(reasoning.length, 1, reason: 'the block must not double');
+    expect(
+      reasoning.single.text,
+      full,
+      reason: 'the uncapped live copy wins over the capped replay',
+    );
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
+  test('a lost agent_done leaves no fragment behind the re-synced answer',
+      () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync0',
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+        ],
+        eos: true,
+        cursor: '100:aaaa',
+      ),
+    );
+    await _settle();
+
+    // The connection drops mid-answer: only 'partial' made it to the device,
+    // agent_done never arrives. The re-sync brings the whole message.
+    final reqId = askForSync(s.ch, s.sync);
+    await s.sync.sendMessage('q5');
+    final localId = s.ch.sent.whereType<UserMessage>().last.id;
+    s.ch.push(UserInput(id: localId, text: 'q5'));
+    s.ch.push(AgentChunk(inReplyTo: localId, delta: 'partial'));
+    await _settle();
+
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: reqId,
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+          UserInputEvt(ts: 20, id: 'sync_20', text: 'q5'),
+          AgentMessageEvt(ts: 21, inReplyTo: 'sync_20', text: 'partial and more'),
+        ],
+        eos: true,
+        cursor: '100:eeee',
+      ),
+    );
+    await _settle();
+    expect(s.sync.streaming, isNull,
+        reason: 'the fragment IS the replay row — it must close with it');
+
+    // A late agent_done (the frame was only delayed, not lost) must not
+    // resurrect the fragment below the full answer.
+    s.ch.push(AgentDone(inReplyTo: localId));
+    await _settle();
+    expect(
+      messages(s.epk).map((r) => r.text),
+      ['base', 'q5', 'partial and more'],
+    );
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
+  test('a new turn\'s cursor never drops the previous turn\'s open segment',
+      () async {
+    final s = await setup();
+
+    // A turn the phone did not start (desktop/TUI): its text streams in with
+    // no echo of its own. In the meta-lag window the phone sends a message of
+    // its own, and that echo's cursor re-seed arrives while the OTHER turn's
+    // segment is still open — it must close into a row, not be replaced.
+    s.ch.push(AgentChunk(inReplyTo: 'desktop-turn', delta: 'the desktop answer'));
+    await _settle();
+
+    await s.sync.sendMessage('mine');
+    final localId = s.ch.sent.whereType<UserMessage>().last.id;
+    s.ch.push(UserInput(id: localId, text: 'mine'));
+    await _settle();
+
+    final rows = messages(s.epk);
+    final answers =
+        rows.where((r) => r.text == 'the desktop answer').length;
+    expect(
+      answers,
+      1,
+      reason: 'the open segment is persisted exactly once, never dropped',
+    );
+    expect(rows.any((r) => r.role == MsgRole.user && r.text == 'mine'), isTrue);
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
+  test('a truncated live answer is replaced by the reply\'s whole one',
+      () async {
+    final s = await setup();
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: 'sync0',
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+        ],
+        eos: true,
+        cursor: '100:aaaa',
+      ),
+    );
+    await _settle();
+
+    // The connection drops mid-answer: only 'partial' made it to the device
+    // and its turn ended there; the re-sync below carries the whole message.
+    final reqId = askForSync(s.ch, s.sync);
+    await s.sync.sendMessage('q6');
+    final localId = s.ch.sent.whereType<UserMessage>().last.id;
+    s.ch.push(UserInput(id: localId, text: 'q6'));
+    s.ch.push(AgentChunk(inReplyTo: localId, delta: 'partial'));
+    s.ch.push(AgentDone(inReplyTo: localId));
+    await _settle();
+    expect(messages(s.epk).map((r) => r.text), ['base', 'q6', 'partial']);
+
+    s.ch.push(
+      SessionHistory(
+        inReplyTo: reqId,
+        sessionStartedAt: 100,
+        events: const [
+          UserInputEvt(ts: 10, id: 'sync_10', text: 'base'),
+          UserInputEvt(ts: 20, id: 'sync_20', text: 'q6'),
+          AgentMessageEvt(ts: 21, inReplyTo: 'sync_20', text: 'partial and more'),
+        ],
+        eos: true,
+        cursor: '100:ffff',
+      ),
+    );
+    await _settle();
+    expect(
+      messages(s.epk).map((r) => r.text),
+      ['base', 'q6', 'partial and more'],
+      reason: 'the truncated row is claimed by the whole one, not doubled',
+    );
+    s.conn.dispose();
+    s.sync.dispose();
+  });
+
   test('a full replay still substitutes rows the reply drops', () async {
     final s = await setup();
     s.ch.push(
