@@ -84,7 +84,12 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
   @override
   void initState() {
     super.initState();
-    // Listener is attached in didChangeDependencies so we have a vm.
+    // The per-room prefs feed the model row's "name · provider" label on
+    // the very first build, so resolve them synchronously here — waiting
+    // for a post-frame callback rendered the bare model name first and
+    // only picked the provider up on a later rebuild. The VM's `prefs`
+    // is fixed at construction, so a plain read is exact.
+    _prefs = context.read<QuickActionsViewModel>().preferences;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final vm = context.read<QuickActionsViewModel>();
@@ -92,7 +97,6 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
       // The per-room tool-calls value lives in Preferences, not in the
       // VM's state — rebuild on prefs notify so the switch flips on
       // toggle (the VM getter re-reads storage-fresh values on build).
-      _prefs = vm.preferences;
       if (_prefs != null) {
         _prefsNotifier = () {
           if (mounted) setState(() {});
@@ -196,6 +200,7 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
                 value: vm.hideToolCalls,
                 onToggle: (v) => _onHideToolCalls(vm, v),
               ),
+              const _Divider(),
               // LOCAL (fenlyin): reasoning toggle + per-message caption toggle,
               // same per-room mechanism as the tool-calls row above.
               _HideThinkingRow(
