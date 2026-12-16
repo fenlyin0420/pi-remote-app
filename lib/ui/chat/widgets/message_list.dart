@@ -209,7 +209,18 @@ class MessageListState extends State<MessageList> {
     // list back to the bottom, killing the drag. That is what made scrolling up
     // while a reply streams need a violent flick instead of a plain drag.
     if (_userDragging || _animatingToBottom) return;
+    final wasFollowing = _following;
     _following = distance <= _followSlop;
+    if (wasFollowing && !_following) {
+      // The viewport left the bottom (a drag, or a programmatic move — the
+      // ROM overlay's mirror jumps too): the layout-phase anchor exists to
+      // keep a FOLLOWING viewport on the newest content, and its pass budget
+      // can outlive the entry convergence — a leftover would re-anchor under
+      // every later extent refinement and yank the reading position back
+      // down. The viewport is the user's now; stop correcting under it.
+      final position = controller.position;
+      if (position is _AnchorScrollPosition) position.disarm();
+    }
   }
 
   /// Follow yields the moment a finger starts moving the list, and resumes only
