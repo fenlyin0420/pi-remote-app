@@ -45,6 +45,29 @@ void main() {
     expect(text, contains('hello code'));
   });
 
+  testWidgets('inline code chip keeps its background out of the text style',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMarkdown('run `ls -la` now', selectable: true),
+        ),
+      ),
+    );
+    await tester.pump();
+    // A span-level `backgroundColor` paints over the selection highlight
+    // and hides it; the chip background must live on the wrapper instead.
+    final text = tester.widget<Text>(find.text('ls -la'));
+    expect(text.style?.backgroundColor, isNull);
+    expect(
+      find.descendant(
+        of: find.byType(DecoratedBox),
+        matching: find.text('ls -la'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('plain prose renders without a code block', (tester) async {
     await pump(tester, 'just a normal sentence.');
     await tester.pump();

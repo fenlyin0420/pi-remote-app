@@ -28,12 +28,23 @@ class AgentMarkdown extends StatelessWidget {
       data,
       style: typo.mono,
       onLinkTap: (url, _) => _openLink(context, url),
-      // Inline `code` — subtle highlight, keeps the baseline.
-      highlightBuilder: (context, text, style) => Text(
-        text,
-        style: typo.mono.copyWith(
-          color: colors.highlight,
-          backgroundColor: colors.codeBg,
+      // Inline `code` — the chip background belongs to the wrapping
+      // [DecoratedBox], not to `TextStyle.backgroundColor`: the selection
+      // highlight is painted *under* the text, so a span-level background
+      // would cover it and selecting inline code would show no highlight.
+      // A widget-level decoration paints below the paragraph, keeping both
+      // the code background and the selection visible.
+      highlightBuilder: (context, text, style) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.codeBg,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+          child: Text(
+            text,
+            style: typo.mono.copyWith(color: colors.highlight),
+          ),
         ),
       ),
       // Fenced ``` blocks — dark card + copy button.
