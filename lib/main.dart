@@ -15,6 +15,7 @@ import 'package:app/pairing/storage.dart';
 import 'package:app/protocol/protocol.dart' show RoomInfo;
 import 'package:app/routing/adaptive.dart';
 import 'package:app/routing/app_router.dart';
+import 'package:app/routing/notification_arrival.dart';
 import 'package:app/routing/visible_session.dart';
 import 'package:app/ui/core/themes/themes.dart';
 import 'package:flutter/material.dart';
@@ -78,9 +79,10 @@ class _RemotePiAppState extends State<RemotePiApp> with WidgetsBindingObserver {
 
   /// Opens the session a notification pointed at — retarget first so the chat
   /// addresses the right room, then mark the selection (which is what the
-  /// tablet's detail pane reacts to) and push the full-screen chat on phones.
-  /// Same order as the Home tap, so the chat binds identically whichever way the
-  /// user arrived.
+  /// tablet's detail pane reacts to) and bring the full-screen chat to the top
+  /// on phones ([routeNotificationTap] — reuse or replace the chat page that
+  /// is already there, never stack a second one). Same order as the Home tap,
+  /// so the chat binds identically whichever way the user arrived.
   Future<void> _openNotification(NotificationTap tap) async {
     final storage = injector.get<PairingStorage>();
     final connection = injector.get<ConnectionManager>();
@@ -110,9 +112,17 @@ class _RemotePiAppState extends State<RemotePiApp> with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       if (!mounted) return;
     }
-    _router.push(
-      '/chat',
-      extra: {'title': title, 'device': device, 'online': online},
+    routeNotificationTap(
+      router: _router,
+      visible: injector.get<VisibleSession>(),
+      epk: tap.epk,
+      roomId: tap.roomId,
+      pushChat: () {
+        _router.push(
+          '/chat',
+          extra: {'title': title, 'device': device, 'online': online},
+        );
+      },
     );
   }
 
