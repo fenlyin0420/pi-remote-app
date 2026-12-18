@@ -29,17 +29,43 @@ class _UpdateBannerState extends State<UpdateBanner>
   StreamSubscription<String>? _errorSub;
   late final UpdateBannerViewModel _vm;
 
+  /// The mount check is the app's first network call and races the
+  /// phone's radio: a cold start on a still-associating Wi-Fi answers
+  /// "unreachable", and without a retry that stays the conclusion until
+  /// the next resume — the card never appears for a release that is
+  /// already out. One delayed retry; a second failure stays silent (the
+  /// resume re-check and Settings keep asking).
+  Timer? _retryTimer;
+  static const Duration _retryDelay = Duration(seconds: 30);
+
   @override
   void initState() {
     super.initState();
     // `context.read` é seguro no initState (não assina). Best-effort: o check
     // se auto-silencia em qualquer falha e é no-op fora do Android.
     _vm = context.read<UpdateBannerViewModel>();
-    _vm.check();
+    // The mount check reports a `checking` status the moment it starts, and
+    // that notify lands mid-build when fired straight from initState — run
+    // it once the first frame is on screen instead.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkOnMount();
+    });
     WidgetsBinding.instance.addObserver(this);
     // Falhas de download/instalação chegam aqui (o card volta sozinho para o
     // estado de oferta, então o usuário pode tentar de novo).
     _errorSub = _vm.errors.listen(_showError);
+  }
+
+  Future<void> _checkOnMount() async {
+    await _vm.check();
+    if (!mounted) return;
+    if (_vm.status == UpdateCheckStatus.unreachable) {
+      _retryTimer = Timer(_retryDelay, () {
+        if (!mounted) return;
+        // ignore: unawaited_futures
+        _vm.check(force: true);
+      });
+    }
   }
 
   @override
@@ -67,6 +93,7 @@ class _UpdateBannerState extends State<UpdateBanner>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _errorSub?.cancel();
+    _retryTimer?.cancel();
     super.dispose();
   }
 
