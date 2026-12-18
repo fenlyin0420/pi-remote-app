@@ -4,7 +4,7 @@ import 'dart:io' show Platform;
 import 'package:app/config/utils/injector.dart';
 import 'package:app/data/actions/actions_repository.dart';
 import 'package:app/data/background/background_delivery.dart';
-import 'package:app/data/background/method_channel_background_connection.dart';
+import 'package:app/data/background/method_channel_background_notifications.dart';
 import 'package:app/data/background/method_channel_notifier.dart';
 import 'package:app/data/mesh/mesh_client.dart';
 import 'package:app/data/mesh/mesh_sync_service.dart';
@@ -34,7 +34,7 @@ import 'package:app/data/update/url_launcher_opener.dart';
 import 'package:app/data/voice/speech_service.dart';
 import 'package:app/domain/contracts/apk_installer.dart';
 import 'package:app/domain/contracts/media_saver.dart';
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 import 'package:app/domain/contracts/message_notifier.dart';
 import 'package:app/domain/contracts/identity_transfer.dart';
 import 'package:app/domain/contracts/dismissed_update_store.dart';
@@ -244,20 +244,20 @@ Future<void> setupDependencies() async {
   // the adaptive shell drops the split when there's nothing to list.
   _injector.addInstance<ShellLayout>(ShellLayout());
 
-  // Background delivery — keeps the connection alive while the app is
-  // backgrounded and notifies when the agent finishes a turn in ANY room.
-  // `VisibleSession` is the one bit it needs from the UI (is this chat on
-  // screen?), fed by ChatViewModel (mount/unmount) and main.dart (lifecycle).
+  // Background delivery — posts the notification when the agent finishes a
+  // turn in ANY room, for as long as the process lives. `VisibleSession` is
+  // the one bit it needs from the UI (is this chat on screen?), fed by
+  // ChatViewModel (mount/unmount) and main.dart (lifecycle).
   _injector.addInstance<VisibleSession>(VisibleSession());
-  _injector.addOther<BackgroundConnection>(
-    () => MethodChannelBackgroundConnection(),
+  _injector.addOther<BackgroundNotifications>(
+    () => MethodChannelBackgroundNotifications(),
   );
   _injector.addOther<MessageNotifier>(() => MethodChannelNotifier());
   _injector.addService<BackgroundDelivery>(
     () => BackgroundDelivery(
       connection: _injector.get<ConnectionManager>(),
       notifier: _injector.get<MessageNotifier>(),
-      background: _injector.get<BackgroundConnection>(),
+      background: _injector.get<BackgroundNotifications>(),
       storage: _injector.get<PairingStorage>(),
       preferences: _injector.get<Preferences>(),
       visibleSession: _injector.get<VisibleSession>(),
@@ -306,7 +306,7 @@ Future<void> setupDependencies() async {
   _injector.addViewModel<BackgroundDeliveryViewModel>(
     () => BackgroundDeliveryViewModel(
       _injector.get<Preferences>(),
-      _injector.get<BackgroundConnection>(),
+      _injector.get<BackgroundNotifications>(),
       _injector.get<BackgroundDelivery>(),
       _injector.get<MessageNotifier>(),
     ),

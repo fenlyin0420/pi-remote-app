@@ -29,9 +29,8 @@ void main() async {
   // Eagerly construct the SSOT writer so it's consuming the channel from boot
   // (messages can arrive before the chat screen mounts).
   injector.get<SyncService>();
-  // Background delivery likewise: the keeper must be running before the first
-  // backgrounding, and a tap that launched the app must be drained as soon as
-  // the router exists — not when the user happens to open a chat.
+  // Background delivery likewise: a tap that launched the app must be drained
+  // as soon as the router exists — not when the user happens to open a chat.
   // ignore: unawaited_futures
   injector.get<BackgroundDelivery>().start();
   runApp(const RemotePiApp());
@@ -140,12 +139,9 @@ class _RemotePiAppState extends State<RemotePiApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final meshSync = injector.get<MeshSyncService>();
     final resumed = state == AppLifecycleState.resumed;
-    // Background delivery needs the same lifecycle signal twice over: "do not
-    // notify about a chat the user is reading" only works if the app knows it
-    // is in front, and the keeper itself only runs while it is NOT.
+    // "Do not notify about a chat the user is reading" only works if the app
+    // knows it is in front.
     injector.get<VisibleSession>().setForeground(resumed);
-    // ignore: unawaited_futures
-    _delivery.setForeground(resumed);
     switch (state) {
       case AppLifecycleState.resumed:
         meshSync.startPolling();

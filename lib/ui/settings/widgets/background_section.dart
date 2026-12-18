@@ -4,16 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
-/// Settings → "Background connection".
+/// Settings → "Background notifications".
 ///
-/// One switch for "notify me while the app is in the background". The whole
-/// feature is one decision for the user, so it is one control — the two things
-/// Android can block underneath it (the notification permission and the OEM
-/// battery manager) only surface as fixable rows once the switch is on.
+/// One switch for "notify me when the agent finishes a turn while the app is in
+/// the background". The whole feature is one decision for the user, so it is one
+/// control — the two things Android can block underneath it (the notification
+/// permission and the OEM battery manager) only surface as fixable rows once the
+/// switch is on.
 ///
-/// It is also explicit about the two limits the user will otherwise discover the
-/// hard way: the persistent notice (Android requires one for a foreground
-/// service) and that swiping the app out of Recents ends the connection.
+/// It is also explicit about the limit the user will otherwise discover the hard
+/// way: the delivery is best-effort — Android may freeze or stop a backgrounded
+/// app at any time — so the section says so instead of promising reachability.
 class BackgroundSection extends StatelessWidget {
   const BackgroundSection({super.key});
 
@@ -32,8 +33,10 @@ class BackgroundSection extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
           child: Text(
-            'Keep the connection to your Pi open while the app is in the '
-            'background, so the agent\'s replies arrive as notifications.',
+            'Notify you when the agent finishes a turn while the app is in '
+            'the background. Best-effort: Android can freeze or stop the app '
+            'once it leaves the foreground, and the turns missed in between are '
+            'waiting in the chat when you come back — they just did not ring.',
             style: context.typo.sansBody.copyWith(
               color: colors.muted,
               fontSize: 12,
@@ -47,7 +50,7 @@ class BackgroundSection extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Stay connected',
+                  'Background notifications',
                   style: context.typo.sansBody.copyWith(color: colors.text),
                 ),
               ),
@@ -61,20 +64,17 @@ class BackgroundSection extends StatelessWidget {
           ),
         ),
         if (state.enabled) ...[
-          // Android forces a notice while a foreground service runs, but the
-          // keeper only runs while the app is *out of sight* — so say both
-          // halves, or a notice that never appears while the app is open looks
-          // like a switch that does nothing.
+          // The one behaviour that reads as "the switch does nothing": the chat
+          // you are reading never banners, because the message is already on
+          // screen. Say it, or the silence looks like a fault.
           _Note(
             key: const Key('background-notice-note'),
             icon: LucideIcons.info,
             text:
-                'Android requires a small "Remote Pi" notice while this keeps '
-                'the connection alive in the background, and it cannot be turned '
-                'off — the alternative is not being reachable at all. It appears '
-                'the first time you leave the app; swipe it away and it stays '
-                'away. Swiping the app itself out of Recents stops the '
-                'connection; pressing Home is fine.',
+                'Nothing rings for the chat you are reading right now — the '
+                'message is already on screen. Every other room banners like a '
+                'chat app, for as long as Android keeps the app alive in the '
+                'background.',
           ),
           _StatusRow(
             key: const Key('background-notifications-row'),
@@ -88,37 +88,19 @@ class BackgroundSection extends StatelessWidget {
             actionKey: const Key('background-notifications-fix'),
             onAction: vm.openNotificationSettings,
           ),
-          // Whether the keeper survived. Worth showing: on Chinese OEM builds
-          // the answer can go back to "Stopped" without the app being told why,
-          // and "notifications stopped and I don't know why" is the worst state
-          // to debug blind.
-          //
-          // "Waiting for background" is not a fault to fix — it is the keeper
-          // doing the right thing while the app is in front.
-          _StatusRow(
-            key: const Key('background-service-row'),
-            icon: LucideIcons.activity,
-            ok: state.running || state.waitingForBackground,
-            label: 'Service',
-            state: state.running
-                ? 'Running'
-                : state.waitingForBackground
-                ? 'Starts when you leave the app'
-                : 'Stopped',
-            action: state.running || state.waitingForBackground
-                ? null
-                : 'Restart',
-            actionKey: const Key('background-service-restart'),
-            onAction: vm.restartKeeper,
-          ),
+          // Whether the OS is allowed to keep the process alive. Worth showing:
+          // on Chinese OEM builds the answer can go back to "Optimized" without
+          // the app being told why, and "notifications stopped and I don't know
+          // why" is the worst state to debug blind.
           _StatusRow(
             key: const Key('background-battery-row'),
             icon: LucideIcons.batteryCharging,
             ok: state.batteryExempt,
             label: 'Battery',
             state: state.batteryExempt ? 'Unrestricted' : 'Optimized',
-            // Doze spares foreground services; aggressive OEM battery managers
-            // do not, and this list is the only thing they listen to.
+            // The OS can freeze or stop a backgrounded process at any time; the
+            // aggressive OEM battery managers do it sooner, and this list is the
+            // only thing they listen to.
             action: state.batteryExempt ? null : 'Allow',
             actionKey: const Key('background-battery-allow'),
             onAction: vm.requestBatteryExemption,

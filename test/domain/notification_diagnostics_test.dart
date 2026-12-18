@@ -3,7 +3,7 @@
 // buzz" / "what do your system settings say?" with a single look, so its
 // decoding has to be literal.
 
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -1,17 +1,17 @@
 import 'dart:io' show Platform;
 
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 import 'package:flutter/services.dart';
 
-/// [BackgroundConnection] over the platform channel in `MainActivity.kt`.
+/// [BackgroundNotifications] over the platform channel in `MainActivity.kt`.
 ///
-/// Thin by design: the platform owns every decision (that a foreground service
-/// is required, how the permission prompt behaves, which settings screen to
-/// open). This only marshals calls and degrades to a no-op when the channel is
-/// missing — iOS builds, widget tests — so callers never have to ask which
-/// platform they are on.
-class MethodChannelBackgroundConnection implements BackgroundConnection {
-  MethodChannelBackgroundConnection({MethodChannel? channel, bool? isAndroid})
+/// Thin by design: the platform owns every decision (how the permission prompt
+/// behaves, which settings screen to open). This only marshals calls and
+/// degrades to a no-op when the channel is missing — iOS builds, widget tests
+/// — so callers never have to ask which platform they are on.
+class MethodChannelBackgroundNotifications
+    implements BackgroundNotifications {
+  MethodChannelBackgroundNotifications({MethodChannel? channel, bool? isAndroid})
     : _channel = channel ?? const MethodChannel(channelName),
       _supported = isAndroid ?? Platform.isAndroid;
 
@@ -23,15 +23,6 @@ class MethodChannelBackgroundConnection implements BackgroundConnection {
 
   @override
   bool get isSupported => _supported;
-
-  @override
-  Future<void> start() => _invoke('start');
-
-  @override
-  Future<void> stop() => _invoke('stop');
-
-  @override
-  Future<bool> isRunning() => _invokeBool('isRunning');
 
   @override
   Future<bool> notificationsEnabled() => _invokeBool('notificationsEnabled');

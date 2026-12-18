@@ -14,7 +14,7 @@ import 'package:app/data/preferences/preferences.dart';
 import 'package:app/data/transport/channel.dart';
 import 'package:app/data/transport/connection_manager.dart';
 import 'package:app/data/transport/peer_channel.dart';
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 import 'package:app/domain/contracts/message_notifier.dart';
 import 'package:app/pairing/pair_request_flow.dart';
 import 'package:app/pairing/storage.dart';
@@ -202,34 +202,23 @@ class _Notifier implements MessageNotifier {
   Future<void> cancelAll() async => cancelAllCount++;
 }
 
-class _Keeper implements BackgroundConnection {
-  int starts = 0;
-  int stops = 0;
-  bool running = false;
+class _Platform implements BackgroundNotifications {
+  _Platform({this.notificationsOn = true});
+
+  int permissionPrompts = 0;
+  bool notificationsOn;
 
   @override
   bool get isSupported => true;
 
   @override
-  Future<void> start() async {
-    starts++;
-    running = true;
+  Future<bool> notificationsEnabled() async => notificationsOn;
+
+  @override
+  Future<bool> requestNotificationPermission() async {
+    permissionPrompts++;
+    return true;
   }
-
-  @override
-  Future<void> stop() async {
-    stops++;
-    running = false;
-  }
-
-  @override
-  Future<bool> isRunning() async => running;
-
-  @override
-  Future<bool> notificationsEnabled() async => true;
-
-  @override
-  Future<bool> requestNotificationPermission() async => true;
 
   @override
   Future<void> openNotificationSettings() async {}
@@ -258,12 +247,16 @@ class _Keeper implements BackgroundConnection {
 // ---------------------------------------------------------------------------
 
 class _Harness {
-  _Harness({List<PeerRecord>? peers, Map<String, String>? rooms})
-    : storage = _Storage(
+  _Harness({
+    List<PeerRecord>? peers,
+    Map<String, String>? rooms,
+    _Platform? platform,
+  }) : storage = _Storage(
         peers ?? [_peer()],
         roomsByEpk: rooms == null ? null : {_epk: rooms},
       ),
-      prefs = Preferences(FakeSecureStorage()) {
+      prefs = Preferences(FakeSecureStorage()),
+      platform = platform ?? _Platform() {
     transport = _RoomTransport();
     manager = ConnectionManager(
       factory: (peer, cancel) async =>
@@ -274,7 +267,9 @@ class _Harness {
     delivery = BackgroundDelivery(
       connection: manager,
       notifier: notifier,
-      background: keeper,
+      // `this.` — the constructor parameter (nullable) shadows the defaulted
+      // field inside the body.
+      background: this.platform,
       storage: storage,
       preferences: prefs,
       visibleSession: visible,
@@ -284,7 +279,7 @@ class _Harness {
   final _Storage storage;
   final Preferences prefs;
   final _Notifier notifier = _Notifier();
-  final _Keeper keeper = _Keeper();
+  final _Platform platform;
   final VisibleSession visible = VisibleSession();
   late final _RoomTransport transport;
   late final ConnectionManager manager;
@@ -579,80 +574,70 @@ void main() {
     h.dispose();
   });
 
-  test('the keeper waits for the background, then runs with a peer', () async {
-    final h = _Harness(rooms: {'room-a': 'remote_pi'});
+  test('the permission prompt happens once, while the feature is armed', () async {
+    final h = _Harness(
+      rooms: {'room-a': 'remote_pi'},
+      platform: _Platform(notificationsOn: false),
+    );
     await h.connect();
     await h.delivery.start();
     await pump();
 
-    // Armed, but the app is in front: the connection is alive anyway and
-    // Android's mandatory notice would only be noise (it used to appear on
-    // every launch, which is what the user reported).
-    expect(h.delivery.armed, isTrue);
-    expect(h.keeper.starts, 0);
-    expect(h.keeper.running, isFalse);
+    expect(h.platform.permissionPrompts, 1);
 
-    // Leaving the app is what turns the keeper on.
-    await h.delivery.setForeground(false);
+    // A second pass (a peer change, the switch re-applied) must not ask again:
+    // Android stops showing the prompt after a couple of denials anyway.
+    h.prefs.notifyListeners();
     await pump();
-    expect(h.keeper.starts, 1);
-    expect(h.keeper.running, isTrue);
-
-    // …and coming back leaves it up: the notice the user swiped away must not
-    // come back either, and the service is doing no harm while the app is open.
-    final banners = h.notifier.cancelAllCount;
-    final starts = h.keeper.starts;
-    await h.delivery.setForeground(true);
-    await pump();
-    expect(h.keeper.running, isTrue);
-    expect(h.keeper.starts, starts, reason: 'nothing re-posts the notice');
-    expect(h.notifier.cancelAllCount, banners,
-        reason: 'the feature is still armed; coming back is not a switch-off');
-
+    expect(h.platform.permissionPrompts, 1);
     h.dispose();
   });
 
-  test('revoking the last peer stops the keeper and drops its banners', () async {
+  test('revoking the last peer drops its banners', () async {
     final h = _Harness(rooms: {'room-a': 'remote_pi'});
     await h.connect();
     await h.delivery.start();
-    await h.delivery.setForeground(false);
     await pump();
-    expect(h.keeper.running, isTrue);
 
-    // Revoke the last peer: nothing to stay connected to.
+    // Revoke the last peer: nothing to notify about any more.
     h.storage.peers.clear();
     h.prefs.notifyListeners();
     await pump();
 
     expect(h.delivery.armed, isFalse);
-    expect(h.keeper.running, isFalse);
     expect(h.notifier.cancelAllCount, greaterThan(0));
     h.dispose();
   });
 
-  test('turning the switch off stops the keeper and drops its banners', () async {
+  test('turning the switch off drops its banners and stops notifying', () async {
     final h = _Harness(rooms: {'room-a': 'remote_pi'});
     await h.connect();
     await h.delivery.start();
-    await h.delivery.setForeground(false);
-    await pump();
-    expect(h.keeper.running, isTrue);
-
-    await h.prefs.setBackgroundConnection(false);
     await pump();
 
-    expect(h.keeper.running, isFalse);
+    await h.prefs.setBackgroundNotifications(false);
+    await pump();
+
+    expect(h.delivery.armed, isFalse);
     expect(h.notifier.cancelAllCount, greaterThan(0));
+
+    // A frame arriving after the switch must not leak a banner.
+    h.transport.emit('room-a', AgentDone(inReplyTo: 't1'));
+    await pump();
+    expect(h.notifier.shown, isEmpty);
     h.dispose();
   });
 
-  test('no paired peer means no keeper even with the switch on', () async {
-    final h = _Harness(peers: []);
+  test('no paired peer means no prompt and no banners', () async {
+    final h = _Harness(
+      peers: [],
+      platform: _Platform(notificationsOn: false),
+    );
     await h.delivery.start();
     await pump();
 
-    expect(h.keeper.starts, 0);
+    expect(h.delivery.armed, isFalse);
+    expect(h.platform.permissionPrompts, 0);
     h.dispose();
   });
 

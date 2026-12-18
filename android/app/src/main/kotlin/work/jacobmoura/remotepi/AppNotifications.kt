@@ -13,14 +13,9 @@ import android.media.RingtoneManager
 /**
  * Notification channels + posting for background delivery.
  *
- * Two channels, deliberately different in weight:
- *
- *  - [CHANNEL_CONNECTION] — the foreground-service notice. Silent, no badge,
- *    IMPORTANCE_LOW: it exists because Android requires a foreground service
- *    to show one, not to get the user's attention.
- *  - [CHANNEL_MESSAGES] — "the agent finished a turn". IMPORTANCE_HIGH so it
- *    heads-up, with the default notification sound so it behaves like a chat
- *    app (the entire point of the feature).
+ * One channel: [CHANNEL_MESSAGES] — "the agent finished a turn".
+ * IMPORTANCE_HIGH so it heads-up, with the default notification sound so it
+ * behaves like a chat app (the entire point of the feature).
  *
  * Notifications are built with the platform `Notification.Builder` (API 26+
  * channel constructor). We deliberately avoid NotificationCompat /
@@ -28,8 +23,6 @@ import android.media.RingtoneManager
  * the app stays free of a new dependency + desugaring requirements.
  */
 object AppNotifications {
-    const val CHANNEL_CONNECTION = "connection"
-
     /**
      * Message channel — `_v2` on purpose.
      *
@@ -47,8 +40,11 @@ object AppNotifications {
     /** The v1 channel, retired above. Deleted once, then never referenced. */
     private const val CHANNEL_MESSAGES_LEGACY = "messages"
 
-    /** Ongoing foreground-service notice. Never reused for messages. */
-    const val ONGOING_ID = 1
+    /**
+     * The channel of the retired foreground-service notice ("Remote Pi —
+     * Running in the background"). Deleted once, then never referenced.
+     */
+    private const val CHANNEL_CONNECTION_LEGACY = "connection"
 
     /** Id for the Settings "send a test notification" post. */
     private const val TEST_ID = 2
@@ -69,21 +65,6 @@ object AppNotifications {
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-
-        if (nm.getNotificationChannel(CHANNEL_CONNECTION) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_CONNECTION,
-                    "Background connection",
-                    NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    description = "Keeps the connection to your Pi alive in the background."
-                    setShowBadge(false)
-                    enableVibration(false)
-                    setSound(null, null)
-                },
-            )
-        }
 
         if (nm.getNotificationChannel(CHANNEL_MESSAGES) == null) {
             nm.createNotificationChannel(
@@ -111,42 +92,13 @@ object AppNotifications {
         if (nm.getNotificationChannel(CHANNEL_MESSAGES_LEGACY) != null) {
             nm.deleteNotificationChannel(CHANNEL_MESSAGES_LEGACY)
         }
-    }
 
-    /**
-     * The foreground-service notice.
-     *
-     * Deliberately terse ("Remote Pi" + "Running in the background") and
-     * silent: Android requires *a* notification for any foreground service, so
-     * this one is built to be the least intrusive thing that satisfies that.
-     * The line says what is running instead of "Connected", which read as a
-     * claim about the link: the keeper knows nothing about the link, and the
-     * connection can be down while this notice is up (it is the Dart side's
-     * reconnect backoff that recovers, not the keeper). On Android 13+ the user
-     * can swipe it away — the service keeps running, and
-     * [ConnectionKeeperService.start] refuses to re-post it for as long as the
-     * keeper lives.
-     */
-    fun connectionNotification(ctx: Context): Notification {
-        val tap =
-            PendingIntent.getActivity(
-                ctx,
-                0,
-                Intent(ctx, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        return Notification
-            .Builder(ctx, CHANNEL_CONNECTION)
-            .setSmallIcon(R.drawable.ic_stat_remote_pi)
-            .setContentTitle("Remote Pi")
-            .setContentText("Running in the background")
-            .setContentIntent(tap)
-            .setOngoing(true)
-            .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .build()
+        // Same for the foreground-service notice's channel: nothing posts to
+        // it any more, and leaving it behind keeps a dead entry in the system's
+        // channel list forever.
+        if (nm.getNotificationChannel(CHANNEL_CONNECTION_LEGACY) != null) {
+            nm.deleteNotificationChannel(CHANNEL_CONNECTION_LEGACY)
+        }
     }
 
     /**

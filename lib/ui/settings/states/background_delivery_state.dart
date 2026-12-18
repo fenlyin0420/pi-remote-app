@@ -1,6 +1,6 @@
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 
-/// State of the Settings → "Background connection" section.
+/// State of the Settings → "Background notifications" section.
 ///
 /// A plain value object rather than a sealed hierarchy: the section has no
 /// flows, only a switch and a few platform facts that must agree with reality.
@@ -10,22 +10,17 @@ class BackgroundDeliveryState {
   const BackgroundDeliveryState({
     required this.enabled,
     required this.supported,
-    required this.running,
     required this.notificationsEnabled,
     required this.batteryExempt,
     this.diagnostics,
     this.busy = false,
-    this.waitingForBackground = false,
   });
 
-  /// The user's switch ([Preferences.backgroundConnection]).
+  /// The user's switch ([Preferences.backgroundNotifications]).
   final bool enabled;
 
-  /// Whether this platform can hold a background connection at all.
+  /// Whether this platform can post background notifications at all.
   final bool supported;
-
-  /// Whether the foreground keeper is running right now (asked of the OS).
-  final bool running;
 
   /// Whether notifications can actually be posted.
   final bool notificationsEnabled;
@@ -41,29 +36,20 @@ class BackgroundDeliveryState {
   /// A permission prompt or settings hop is in flight.
   final bool busy;
 
-  /// The keeper is deliberately not running because the app is in front. Not a
-  /// problem to fix — the connection is alive in front anyway — so the section
-  /// must not dress it up as "Stopped" and offer a pointless restart.
-  final bool waitingForBackground;
-
   BackgroundDeliveryState copyWith({
     bool? enabled,
     bool? supported,
-    bool? running,
     bool? notificationsEnabled,
     bool? batteryExempt,
     NotificationDiagnostics? diagnostics,
     bool? busy,
-    bool? waitingForBackground,
   }) => BackgroundDeliveryState(
     enabled: enabled ?? this.enabled,
     supported: supported ?? this.supported,
-    running: running ?? this.running,
     notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
     batteryExempt: batteryExempt ?? this.batteryExempt,
     diagnostics: diagnostics ?? this.diagnostics,
     busy: busy ?? this.busy,
-    waitingForBackground: waitingForBackground ?? this.waitingForBackground,
   );
 
   @override
@@ -71,22 +57,18 @@ class BackgroundDeliveryState {
       other is BackgroundDeliveryState &&
       other.enabled == enabled &&
       other.supported == supported &&
-      other.running == running &&
       other.notificationsEnabled == notificationsEnabled &&
       other.batteryExempt == batteryExempt &&
       other.diagnostics == diagnostics &&
-      other.busy == busy &&
-      other.waitingForBackground == waitingForBackground;
+      other.busy == busy;
 
   @override
   int get hashCode => Object.hash(
     enabled,
     supported,
-    running,
     notificationsEnabled,
     batteryExempt,
     diagnostics,
     busy,
-    waitingForBackground,
   );
 }

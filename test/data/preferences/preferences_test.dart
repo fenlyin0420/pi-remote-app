@@ -203,38 +203,38 @@ void main() {
       expect(calls, 1);
     });
 
-    // Background delivery — the switch that keeps the connection (and therefore
-    // the notifications) alive while the app is backgrounded.
-    test('backgroundConnection defaults to on, including for stored state that predates it', () async {
+    // Background delivery — the switch that decides whether a finished turn in
+    // the background rings.
+    test('backgroundNotifications defaults to on, including for stored state that predates it', () async {
       final store = _FakeSecureStorage();
       final fresh = Preferences(store);
       await fresh.load();
-      expect(fresh.backgroundConnection, isTrue);
+      expect(fresh.backgroundNotifications, isTrue);
 
       // An install that already has OTHER preferences but no value for this one
       // (every install upgrading into this feature) must read as on, not off.
       await store.write(key: 'prefs.font_scale', value: 'large');
       final upgraded = Preferences(store);
       await upgraded.load();
-      expect(upgraded.backgroundConnection, isTrue);
+      expect(upgraded.backgroundNotifications, isTrue);
     });
 
-    test('backgroundConnection round-trips and notifies once', () async {
+    test('backgroundNotifications round-trips and notifies once', () async {
       final store = _FakeSecureStorage();
       final p = Preferences(store);
       await p.load();
       var calls = 0;
       p.addListener(() => calls++);
 
-      await p.setBackgroundConnection(false);
-      expect(p.backgroundConnection, isFalse);
+      await p.setBackgroundNotifications(false);
+      expect(p.backgroundNotifications, isFalse);
       expect(calls, 1);
-      await p.setBackgroundConnection(false);
+      await p.setBackgroundNotifications(false);
       expect(calls, 1);
 
       final reloaded = Preferences(store);
       await reloaded.load();
-      expect(reloaded.backgroundConnection, isFalse);
+      expect(reloaded.backgroundNotifications, isFalse);
     });
 
     test('setSelectedRoom with null epk clears the selection', () async {

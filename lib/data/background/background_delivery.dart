@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:app/data/preferences/preferences.dart';
 import 'package:app/data/transport/channel.dart';
 import 'package:app/data/transport/connection_manager.dart';
-import 'package:app/domain/contracts/background_connection.dart';
+import 'package:app/domain/contracts/background_notifications.dart';
 import 'package:app/domain/contracts/message_notifier.dart';
 import 'package:app/domain/contracts/service.dart';
 import 'package:app/domain/value_objects/session_label.dart';
@@ -11,29 +11,25 @@ import 'package:app/pairing/storage.dart';
 import 'package:app/protocol/protocol.dart';
 import 'package:app/routing/visible_session.dart';
 
-/// Turns "the agent finished a turn" into a system notification, and keeps the
-/// process alive so those events can reach a backgrounded app at all.
+/// Turns "the agent finished a turn" into a system notification, for as long
+/// as the process lives.
 ///
-/// Two responsibilities that only make sense together — a notification path
-/// with no live connection notifies about nothing, and a kept-alive connection
-/// with nothing to say is just a battery drain:
+/// The app is an ordinary backgrounded process: no foreground service, no
+/// keep-alive. Banners therefore arrive while the process is running and
+/// unfrozen, and stop when Android freezes or stops it in the background —
+/// best-effort by design. The turns missed in that window are not lost: the
+/// re-sync on the next open puts them back in the chat (see `SyncService`);
+/// they just never rang.
 ///
-///  1. **Keeper lifecycle.** Starts/stops the platform foreground service from
-///     the user's switch plus "is anything paired at all", re-evaluated whenever
-///     peers or preferences change. Never trusts the switch alone.
-///  2. **Triggers.** Consumes [ConnectionManager.roomMessages] — every room, not
-///     just the one on screen — and posts one notification per finished turn,
-///     suppressed when the user is already reading that chat.
-///
-/// Why notifications come from here and not from the session writer: the writer
-/// is bound to the open chat, so it never sees the other workspaces. The
+/// Why notifications come from here and not from the session writer: the
+/// writer is bound to the open chat, so it never sees the other workspaces. The
 /// transport now surfaces foreign-room frames instead of dropping them, and this
 /// is their only consumer.
 class BackgroundDelivery extends Service {
   BackgroundDelivery({
     required ConnectionManager connection,
     required MessageNotifier notifier,
-    required BackgroundConnection background,
+    required BackgroundNotifications background,
     required PairingStorage storage,
     required Preferences preferences,
     required VisibleSession visibleSession,
@@ -46,7 +42,7 @@ class BackgroundDelivery extends Service {
 
   final ConnectionManager _connection;
   final MessageNotifier _notifier;
-  final BackgroundConnection _background;
+  final BackgroundNotifications _background;
   final PairingStorage _storage;
   final Preferences _preferences;
   final VisibleSession _visibleSession;
@@ -74,16 +70,9 @@ class BackgroundDelivery extends Service {
   bool _started = false;
   bool _disposed = false;
 
-  /// Whether the app is in front. The keeper only runs when it is **not**: in
-  /// front, the app's own connection is alive and Android's mandatory notice on
-  /// the foreground service is pure noise — it was the "Connected" notice the
-  /// user saw on every launch. Backgrounded, the notice is the price of keeping
-  /// the process alive at all, and it appears only then.
-  bool _foreground = true;
-
   /// Whether the feature is armed: switch on, and something paired to reach.
-  /// Cached from the last [syncKeeper] so Settings can describe the keeper
-  /// accurately without re-reading storage itself.
+  /// Cached from the last [syncNotifications] so Settings can describe the
+  /// feature accurately without re-reading storage itself.
   bool _armed = false;
 
   /// The notification prompt is asked at most once per app run. Android stops
@@ -94,18 +83,8 @@ class BackgroundDelivery extends Service {
   /// Sessions the user tapped, for the router to open.
   Stream<NotificationTap> get taps => _taps.stream;
 
-  /// See [_armed]. True means "there is something to keep alive".
+  /// See [_armed]. True means "there is something to notify about".
   bool get armed => _armed;
-
-  /// See [_foreground].
-  bool get foreground => _foreground;
-
-  /// Told by the app shell whenever the lifecycle changes. Idempotent.
-  Future<void> setForeground(bool value) async {
-    if (_foreground == value) return;
-    _foreground = value;
-    await syncKeeper();
-  }
 
   /// Wires up the streams and applies the current switch state. Idempotent;
   /// call once from bootstrap so nothing is missed while the app boots.
@@ -115,13 +94,13 @@ class BackgroundDelivery extends Service {
     _activitySub = _connection.roomMessages.listen(_onRoomMessage);
     _tapSub = _notifier.taps.listen((_) => drainPendingTap());
     // Peers added/removed and the switch itself both change whether there is
-    // anything to keep alive.
-    _storage.addListener(syncKeeper);
-    _preferences.addListener(syncKeeper);
+    // anything to notify about.
+    _storage.addListener(syncNotifications);
+    _preferences.addListener(syncNotifications);
     // Opening a chat by hand should clear that room's banner, exactly like a
     // chat app clears it once read.
     _visibleSession.addListener(_onVisibleSessionChanged);
-    await syncKeeper();
+    await syncNotifications();
     // NOTE: a pending tap is deliberately NOT drained here. Bootstrap runs
     // before the router (and before anything listens to [taps]), so draining now
     // would consume a cold-start tap into a stream nobody is listening to yet.
@@ -143,8 +122,8 @@ class BackgroundDelivery extends Service {
     _activitySub?.cancel();
     _tapSub?.cancel();
     _visibleSession.removeListener(_onVisibleSessionChanged);
-    _storage.removeListener(syncKeeper);
-    _preferences.removeListener(syncKeeper);
+    _storage.removeListener(syncNotifications);
+    _preferences.removeListener(syncNotifications);
     _taps.close();
     super.dispose();
   }
@@ -160,33 +139,28 @@ class BackgroundDelivery extends Service {
   // Keeper lifecycle
   // ---------------------------------------------------------------------------
 
-  /// Applies "should the keeper be up" to the platform.
+  /// Applies "may the agent notify in the background" to the platform.
   ///
   /// Public because the settings switch drives it directly: the switch writes
   /// the preference and asks for this to be applied in the same turn, rather
-  /// than waiting for the notifier round-trip. The listeners above call it too,
-  /// which makes the double invocation the normal case — the platform calls are
-  /// idempotent precisely so that is safe.
-  Future<void> syncKeeper() async {
+  /// than waiting for the listener round-trip. The listeners above call it too,
+  /// which makes the double invocation the normal case — the work is idempotent
+  /// precisely so that is safe.
+  Future<void> syncNotifications() async {
     if (_disposed || !_background.isSupported) return;
-    // Nothing paired → nothing to stay connected to. This is what keeps the
-    // notice from appearing on a fresh install or after a revoke.
+    // Nothing paired → nothing to notify about. This is what keeps the prompt
+    // from appearing on a fresh install or after a revoke.
     final peers = await _storage.listPeers();
     if (_disposed) return;
 
-    // Two separate questions, previously one. *Armed* is the user's intent: the
-    // switch is on and there is a peer to reach. *Wanted* is whether the
-    // platform should be running the keeper right now — which is only while the
-    // app is out of sight, since that is the only situation the keeper improves.
-    _armed = _preferences.backgroundConnection && peers.isNotEmpty;
+    _armed = _preferences.backgroundNotifications && peers.isNotEmpty;
 
     if (_armed && !_askedForNotifications) {
-      // Ask for the notification permission when the feature is armed, not when
-      // the keeper happens to start: this is the one moment the request has
-      // obvious context, and it is always in front — Android cannot show this
-      // dialog from the background, which is when the keeper starts now. A
-      // prompt with no context is the one users deny by reflex, and without the
-      // permission the keeper would run invisibly.
+      // Ask for the notification permission when the feature is armed: this is
+      // the one moment the request has obvious context, and it is always in
+      // front — Android cannot show this dialog from the background. A prompt
+      // with no context is the one users deny by reflex, and without the
+      // permission nothing ever posts.
       _askedForNotifications = true;
       if (!await _background.notificationsEnabled()) {
         await _background.requestNotificationPermission();
@@ -194,18 +168,10 @@ class BackgroundDelivery extends Service {
       if (_disposed) return;
     }
 
-    if (_armed && !_foreground) {
-      await _background.start();
-    } else if (!_armed) {
-      await _background.stop();
-      // Banners belong to a feature that was switched off or unpaired — not to
-      // the app simply coming back to the front, which must leave the user's
-      // unread notices alone.
+    if (!_armed) {
+      // Banners belong to a feature that was switched off or unpaired.
       await _notifier.cancelAll();
     }
-    // Armed, in front, keeper already up: leave it up. Stopping here would only
-    // make Android post its notice again on the next trip to the background, and
-    // the user who swiped that notice away expects it to stay gone.
   }
 
   // ---------------------------------------------------------------------------
@@ -321,9 +287,8 @@ class BackgroundDelivery extends Service {
     if (_disposed) return;
     // Already on this chat, in the foreground: the message is on screen.
     if (_visibleSession.isViewing(epk, roomId)) return;
-    // Notifications switched off (the keeper is stopped too, but a stale switch
-    // flip must not leak a banner).
-    if (!_preferences.backgroundConnection) return;
+    // Notifications switched off (a stale switch flip must not leak a banner).
+    if (!_preferences.backgroundNotifications) return;
 
     final peer = await _storage.loadPeer(epk);
     if (_disposed || peer == null) return;

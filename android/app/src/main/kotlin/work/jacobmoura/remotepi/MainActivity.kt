@@ -32,9 +32,9 @@ import java.io.File
  * argument cannot turn this into "install a file from anywhere".
  *
  * It also hosts the two channels behind background delivery:
- *  - `background` — start/stop the foreground keeper ([ConnectionKeeperService]),
- *    report notification + battery-optimization state, and ask for the
- *    Android 13+ notification permission.
+ *  - `background` — the notification permission, the system settings screen,
+ *    the battery-optimization exemption, and what the OS reports about the
+ *    notification setup.
  *  - `notifications` — post a "turn finished" notification and hand a tapped
  *    one back to Dart with the session it belongs to.
  */
@@ -62,18 +62,6 @@ class MainActivity : FlutterActivity() {
         private const val REQ_EXPORT = 4701
         private const val REQ_IMPORT = 4702
         private const val REQ_NOTIFICATIONS = 4703
-
-        /**
-         * True while this process owns a live [FlutterEngine].
-         *
-         * [ConnectionKeeperService] reads it to refuse a `START_STICKY`
-         * restart with nothing behind it: after a low-memory kill the system
-         * would otherwise resurrect the foreground notice with no Dart isolate
-         * and no connection, which reads as "connected" while nothing is.
-         */
-        @Volatile
-        var engineAttached: Boolean = false
-            private set
     }
 
     /**
@@ -113,7 +101,6 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        engineAttached = true
 
         // System long-screenshot: installs the scrollable control view the
         // ROM's scroll capture drives (see LongScreenshotSupport).
@@ -126,10 +113,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        // `isFinishing` (not a config change): the engine dies with us, so any
-        // sticky restart of the keeper has nothing to keep alive.
+        // `isFinishing` (not a config change): the engine dies with us, so the
+        // notifications channel must not keep pointing at a dead isolate.
         if (isFinishing) {
-            engineAttached = false
             notificationsChannel = null
         }
         super.onDestroy()
@@ -150,7 +136,7 @@ class MainActivity : FlutterActivity() {
     }
 
     // -----------------------------------------------------------------------
-    // Background connection + notifications
+    // Background notifications
     // -----------------------------------------------------------------------
 
     /**
@@ -211,11 +197,8 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Backs the "keep connected in the background" switch.
+     * Backs the background-notification feature.
      *
-     *  - `start` / `stop` / `isRunning` — the foreground keeper. `isRunning`
-     *    asks the service instead of caching a flag: the system can stop it
-     *    behind our back, and a stale "on" would leave the UI lying.
      *  - `notificationsEnabled` — whether message notifications can be shown
      *    at all (permission granted AND not disabled per-app).
      *  - `requestNotificationPermission` — Android 13+ runtime prompt; resolves
@@ -223,27 +206,14 @@ class MainActivity : FlutterActivity() {
      *  - `openNotificationSettings` — system screen for the "blocked" case,
      *    where asking again is a no-op.
      *  - `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations`
-     *    — Doze is not the main threat (a foreground service is exempt), but
-     *    aggressive OEM battery managers are, and they only listen to this list.
+     *    — the OS can freeze or stop a backgrounded process at any time, and
+     *    the aggressive OEM battery managers only listen to this exemption
+     *    list.
      */
     private fun setUpBackgroundChannel(flutterEngine: FlutterEngine) {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BACKGROUND_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "start" -> {
-                        ConnectionKeeperService.start(this)
-                        result.success(true)
-                    }
-
-                    "stop" -> {
-                        ConnectionKeeperService.stop(this)
-                        result.success(true)
-                    }
-
-                    "isRunning" -> {
-                        result.success(ConnectionKeeperService.running)
-                    }
-
                     "notificationsEnabled" -> {
                         result.success(notificationsEnabled())
                     }
@@ -267,7 +237,7 @@ class MainActivity : FlutterActivity() {
                     }
 
                     // The notification readback lives on THIS channel because
-                    // this is the one the Dart-side `BackgroundConnection`
+                    // this is the one the Dart-side `BackgroundNotifications`
                     // speaks. It started on the notifications channel by
                     // accident, which meant every read answered with the
                     // "unknown" fallback — a silent, completely unhelpful

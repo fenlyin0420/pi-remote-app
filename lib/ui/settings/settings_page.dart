@@ -56,7 +56,7 @@ class SettingsPage extends StatelessWidget {
           const _DisplaySection(),
           Divider(color: colors.border, height: 1),
           // Background delivery — the switch that decides whether the agent can
-          // reach the user while the app is closed.
+          // reach the user while the app is out of sight.
           const BackgroundSection(),
           Divider(color: colors.border, height: 1),
           // Identity backup/restore. Sits above the peer list because it is

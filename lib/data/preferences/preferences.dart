@@ -37,7 +37,7 @@ class Preferences extends ChangeNotifier {
   bool _onboardingCompleted = false;
   ThemeMode _themeMode = ThemeMode.system;
   AppFontScale _fontScale = AppFontScale.standard;
-  bool _backgroundConnection = true;
+  bool _backgroundNotifications = true;
 
   Preferences([FlutterSecureStorage? store])
       : _store = store ?? const FlutterSecureStorage();
@@ -52,7 +52,9 @@ class Preferences extends ChangeNotifier {
   static const _kOnboardingCompletedKey = 'prefs.onboarding_completed';
   static const _kThemeModeKey = 'prefs.theme_mode';
   static const _kFontScaleKey = 'prefs.font_scale';
-  static const _kBackgroundConnectionKey = 'prefs.background_connection';
+  // The value string predates the feature's rename (it used to keep the
+  // connection alive too); kept as-is so stored state survives.
+  static const _kBackgroundNotificationsKey = 'prefs.background_connection';
 
   /// True → chat hides `ToolEvent` rows (only user/assistant text remain).
   bool get hideToolCalls => _hideToolCalls;
@@ -210,14 +212,16 @@ class Preferences extends ChangeNotifier {
   /// `copyWith(fontSize: …)` overrides that a typography-only change would miss.
   AppFontScale get fontScale => _fontScale;
 
-  /// Keep the connection alive while the app is in the background, so agent
-  /// replies arrive as notifications instead of waiting for the next open.
+  /// Notify about agent activity while the app is in the background.
   ///
   /// Default **true**: the feature is the reason the app has a background
-  /// footprint at all, and "off" is one switch away in Settings. Nothing is
-  /// started while there is no paired peer — see `BackgroundDelivery`, which
-  /// also re-evaluates on peer changes rather than trusting this flag alone.
-  bool get backgroundConnection => _backgroundConnection;
+  /// footprint at all, and "off" is one switch away in Settings. Best-effort by
+  /// design — Android may freeze or stop the process in the background, and the
+  /// turns missed in between come back through the re-sync on the next open.
+  /// Nothing is posted while there is no paired peer — see `BackgroundDelivery`,
+  /// which also re-evaluates on peer changes rather than trusting this flag
+  /// alone.
+  bool get backgroundNotifications => _backgroundNotifications;
 
   /// Hydrate from secure storage. Safe to call multiple times.
   Future<void> load() async {
@@ -265,10 +269,10 @@ class Preferences extends ChangeNotifier {
     }
 
     // Unset (fresh install / pre-feature) reads as ON, matching the default.
-    final backgroundRaw = await _store.read(key: _kBackgroundConnectionKey);
+    final backgroundRaw = await _store.read(key: _kBackgroundNotificationsKey);
     final background = backgroundRaw != 'false';
-    if (background != _backgroundConnection) {
-      _backgroundConnection = background;
+    if (background != _backgroundNotifications) {
+      _backgroundNotifications = background;
       changed = true;
     }
 
@@ -399,12 +403,16 @@ class Preferences extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Persist the background-connection switch. Notifies so `BackgroundDelivery`
-  /// can start/stop the platform keeper without the UI having to call it.
-  Future<void> setBackgroundConnection(bool value) async {
-    if (_backgroundConnection == value) return;
-    _backgroundConnection = value;
-    await _store.write(key: _kBackgroundConnectionKey, value: value.toString());
+  /// Persist the background-notification switch. Notifies so `BackgroundDelivery`
+  /// can re-apply (permission prompt, banner cleanup) without the UI having to
+  /// call it.
+  Future<void> setBackgroundNotifications(bool value) async {
+    if (_backgroundNotifications == value) return;
+    _backgroundNotifications = value;
+    await _store.write(
+      key: _kBackgroundNotificationsKey,
+      value: value.toString(),
+    );
     notifyListeners();
   }
 
