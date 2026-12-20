@@ -1661,11 +1661,22 @@ class SyncService extends Service {
     // points past them — a picture sent while the sync was in flight would never
     // come back.
     final askedAt = _takeSyncRequest(h.inReplyTo);
+    // A row the reply does not bring back survives when it is newer than the
+    // request OR newer than the session the reply describes: a full replay
+    // answered while a turn is in flight (a fresh session file, nothing
+    // persisted yet) must not erase the live rows of that turn just because
+    // they predate the request. A genuine session reset still wipes them —
+    // its `sessionStartedAt` postdates them.
+    final sessionStart = h.sessionStartedAt > 0
+        ? DateTime.fromMillisecondsSinceEpoch(h.sessionStartedAt)
+        : null;
     bool isNewer(MessageRecord r) {
       // A pending row is preserved on its own below, whatever its age.
       if (r.pending) return false;
       final ts = r.ts;
-      return askedAt == null ? false : ts != null && ts.isAfter(askedAt);
+      if (ts == null) return false;
+      if (askedAt != null && ts.isAfter(askedAt)) return true;
+      return sessionStart != null && ts.isAfter(sessionStart);
     }
 
     // Read and apply hold the SAME write slot: a live frame landing between the
@@ -1728,8 +1739,12 @@ class SyncService extends Service {
         // already produced ([_syncedRows]) stand as they are, and the live tail
         // past them is what this reply re-delivers. With no request time nothing
         // counts as newer, so the matching alone decides which tail rows go.
+        // With no stored frontier there is no replayed prefix to stand as-is:
+        // the whole box is [tail], so the content pairing below can fold the
+        // reply's copies into the live rows. Cutting at the end instead left
+        // the tail empty and piled the reply on top of it.
         final cut = _syncedRows == null
-            ? existing.length
+            ? 0
             : math.min(_syncedRows!, existing.length);
         final kept = [
           for (final e in existing)
