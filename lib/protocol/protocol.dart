@@ -40,6 +40,12 @@ sealed class ControlInbound {
         // Plan/42 — context usage arrives top-level or nested under
         // `meta.context`, same forward-compat convention as the others.
         final rawContext = _parseContext(j) ?? _parseContext(metaJson);
+        // Read the identity from a single envelope. A partially flattened
+        // identity must not be paired with a component from another source.
+        final identity =
+            j.containsKey('model_provider') || j.containsKey('model_id')
+            ? j
+            : metaJson;
         return RoomAnnounced(
           peer: j['peer'] as String,
           roomId: j['room_id'] as String,
@@ -50,6 +56,8 @@ sealed class ControlInbound {
           // room_meta verbatim under `meta` (thinking/working/context already
           // read both shapes; model was top-level only).
           model: (j['model'] as String?) ?? (metaJson?['model'] as String?),
+          modelProvider: _roomModelField(identity, 'model_provider'),
+          modelId: _roomModelField(identity, 'model_id'),
           thinking: rawThinking != null
               ? ThinkingLevel.fromWire(rawThinking)
               : null,
@@ -77,6 +85,10 @@ sealed class ControlInbound {
           peer: j['peer'] as String,
           roomId: j['room_id'] as String,
           model: meta?['model'] as String?,
+          modelProvider: _roomModelField(meta, 'model_provider'),
+          modelId: _roomModelField(meta, 'model_id'),
+          hasModelProvider: meta?.containsKey('model_provider') ?? false,
+          hasModelId: meta?.containsKey('model_id') ?? false,
           thinking: rawThinking != null
               ? ThinkingLevel.fromWire(rawThinking)
               : null,
@@ -188,6 +200,10 @@ class RoomInfo {
   /// the app falls back to `last paired` in the subtitle.
   final String? model;
 
+  /// Stable identity when published, independent of the display name.
+  final String? modelProvider;
+  final String? modelId;
+
   /// Plan/28 Wave D — current thinking level the Pi-extension session
   /// is running with. Optional; Pi-ext may omit when it cannot resolve
   /// it from the SDK, and legacy Pis don't publish this field at all.
@@ -212,6 +228,8 @@ class RoomInfo {
     this.name,
     this.cwd,
     this.model,
+    this.modelProvider,
+    this.modelId,
     this.thinking,
     this.working = false,
     this.context,
@@ -225,6 +243,8 @@ class RoomInfo {
       cwd: j['cwd'] as String?,
       startedAt: (j['started_at'] as num).toInt(),
       model: j['model'] as String?,
+      modelProvider: _roomModelField(j, 'model_provider'),
+      modelId: _roomModelField(j, 'model_id'),
       thinking: rawThinking != null
           ? ThinkingLevel.fromWire(rawThinking)
           : null,
@@ -239,6 +259,8 @@ class RoomInfo {
     'cwd': cwd,
     'started_at': startedAt,
     'model': model,
+    if (modelProvider != null) 'model_provider': modelProvider,
+    if (modelId != null) 'model_id': modelId,
     if (thinking != null) 'thinking': thinking!.wire,
     'working': working,
     if (context != null)
@@ -250,6 +272,8 @@ class RoomInfo {
     String? cwd,
     int? startedAt,
     Object? model = _kRoomInfoUnset,
+    Object? modelProvider = _kRoomInfoUnset,
+    Object? modelId = _kRoomInfoUnset,
     Object? thinking = _kRoomInfoUnset,
     bool? working,
     Object? context = _kRoomInfoUnset,
@@ -259,13 +283,19 @@ class RoomInfo {
     cwd: cwd ?? this.cwd,
     startedAt: startedAt ?? this.startedAt,
     model: identical(model, _kRoomInfoUnset) ? this.model : model as String?,
-      thinking: identical(thinking, _kRoomInfoUnset)
-          ? this.thinking
-          : thinking as ThinkingLevel?,
-      working: working ?? this.working,
-      context: identical(context, _kRoomInfoUnset)
-          ? this.context
-          : context as RoomContextUsage?,
+    modelProvider: identical(modelProvider, _kRoomInfoUnset)
+        ? this.modelProvider
+        : modelProvider as String?,
+    modelId: identical(modelId, _kRoomInfoUnset)
+        ? this.modelId
+        : modelId as String?,
+    thinking: identical(thinking, _kRoomInfoUnset)
+        ? this.thinking
+        : thinking as ThinkingLevel?,
+    working: working ?? this.working,
+    context: identical(context, _kRoomInfoUnset)
+        ? this.context
+        : context as RoomContextUsage?,
   );
 
   @override
@@ -276,6 +306,8 @@ class RoomInfo {
       other.cwd == cwd &&
       other.startedAt == startedAt &&
       other.model == model &&
+      other.modelProvider == modelProvider &&
+      other.modelId == modelId &&
       other.thinking == thinking &&
       other.working == working &&
       other.context == context;
@@ -287,6 +319,8 @@ class RoomInfo {
     cwd,
     startedAt,
     model,
+    modelProvider,
+    modelId,
     thinking,
     working,
     context,
@@ -332,6 +366,11 @@ class RoomContextUsage {
 RoomContextUsage? _parseContext(Map<String, dynamic>? j) =>
     j == null ? null : RoomContextUsage._parse(j);
 
+String? _roomModelField(Map<String, dynamic>? meta, String key) {
+  final value = meta?[key];
+  return value is String && value.isNotEmpty ? value : null;
+}
+
 /// Tolerant wire-model parser: a partial/older payload yields `null` instead
 /// of throwing away the whole frame it rides on.
 WireModel? _parseWireModel(Object? raw) {
@@ -351,6 +390,8 @@ class RoomAnnounced extends ControlInbound {
 
   /// Plan 18 — display model the Pi-extension is running with.
   final String? model;
+  final String? modelProvider;
+  final String? modelId;
 
   /// Plan/28 Wave D — current thinking level the Pi seeds at
   /// session start. Parsed from `meta.thinking` or top-level
@@ -371,6 +412,8 @@ class RoomAnnounced extends ControlInbound {
     this.name,
     this.cwd,
     this.model,
+    this.modelProvider,
+    this.modelId,
     this.thinking,
     this.working,
     this.context,
@@ -394,14 +437,13 @@ class RoomsSnapshot extends ControlInbound {
   const RoomsSnapshot({required this.peer, required this.rooms});
 }
 
-/// Plan 18 — incremental update to a room's metadata (model is the
-/// only field for now, but the `meta` envelope is open-ended). The
-/// relay pushes this when the Pi-extension swaps its model
-/// mid-session.
+/// Incremental update to a room's open-ended `meta` envelope.
 class RoomMetaUpdated extends ControlInbound {
   final String peer;
   final String roomId;
   final String? model;
+  final String? modelProvider;
+  final String? modelId;
 
   /// Plan/28 Wave D — current thinking level, parsed from
   /// `meta.thinking`. Null when the Pi only published a model change.
@@ -417,9 +459,19 @@ class RoomMetaUpdated extends ControlInbound {
   ///
   /// Defaults to `true` for ergonomic programmatic construction
   /// (callers / tests can pass `model: x` without also remembering
-  /// the boolean). [RoomMetaUpdated.fromJson] passes the precise
-  /// presence-of-key boolean instead.
+  /// the boolean). The wire parser passes the precise key presence instead.
   final bool hasModel;
+  final bool hasModelProvider;
+  final bool hasModelId;
+
+  /// Any model field starts a new model observation. Identity components
+  /// omitted by that observation must not be borrowed from the old model.
+  bool get updatesModel =>
+      hasModel ||
+      hasModelProvider ||
+      hasModelId ||
+      modelProvider != null ||
+      modelId != null;
 
   /// Plan/28 Wave D — same convention for `thinking`.
   final bool hasThinking;
@@ -437,9 +489,13 @@ class RoomMetaUpdated extends ControlInbound {
     required this.peer,
     required this.roomId,
     this.model,
+    this.modelProvider,
+    this.modelId,
     this.thinking,
     this.working,
     this.hasModel = true,
+    this.hasModelProvider = false,
+    this.hasModelId = false,
     this.hasThinking = true,
     this.context,
   });

@@ -26,7 +26,7 @@ class _FakeRepo implements IActionsRepository {
   bool failNewSession = false;
 
   @override
-  ActiveRoomMeta get activeRoomMeta => const ActiveRoomMeta();
+  ActiveRoomMeta activeRoomMeta = const ActiveRoomMeta();
 
   @override
   Stream<ActiveRoomMeta> get activeRoomMetaStream =>
@@ -99,10 +99,12 @@ Future<({_FakeRepo repo, List<int> resetCalls})> _openSheet(
   WidgetTester tester, {
   bool failCompact = false,
   bool failNewSession = false,
+  ActiveRoomMeta meta = const ActiveRoomMeta(),
 }) async {
   final repo = _FakeRepo()
     ..failCompact = failCompact
-    ..failNewSession = failNewSession;
+    ..failNewSession = failNewSession
+    ..activeRoomMeta = meta;
   final vm = QuickActionsViewModel(repo);
   final resetCalls = <int>[];
 
@@ -138,8 +140,23 @@ Future<({_FakeRepo repo, List<int> resetCalls})> _openSheet(
 }
 
 void main() {
-  testWidgets('Compact: tap sends and closes the sheet — no success toast',
-      (tester) async {
+  testWidgets('model row uses room identity before opening the picker', (
+    tester,
+  ) async {
+    await _openSheet(
+      tester,
+      meta: const ActiveRoomMeta(
+        model: 'Shared',
+        modelProvider: 'provider-b',
+        modelId: 'shared',
+      ),
+    );
+    expect(find.text('Shared · provider-b'), findsOneWidget);
+  });
+
+  testWidgets('Compact: tap sends and closes the sheet — no success toast', (
+    tester,
+  ) async {
     final s = await _openSheet(tester);
     await tester.tap(find.byKey(const Key('qa-compact')));
     await tester.pumpAndSettle();

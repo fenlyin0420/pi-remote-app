@@ -22,6 +22,8 @@ void main() {
           'cwd': '/w',
           'started_at': 1700000000000,
           'model': 'gpt-x',
+          'model_provider': 'provider-a',
+          'model_id': 'id-a',
           'thinking': 'auto',
           'working': true,
           'context': {'used': 1200, 'limit': 1000000},
@@ -54,6 +56,15 @@ void main() {
       );
 
       expect(changed == first.rooms.first, isFalse);
+    });
+
+    test('equality distinguishes provider-only and id-only changes', () {
+      final room =
+          (ControlInbound.tryFromJson(frame())! as RoomsSnapshot).rooms.single;
+      expect(room.copyWith(modelProvider: 'provider-b'), isNot(room));
+      expect(room.copyWith(modelId: 'id-b'), isNot(room));
+      expect(room.copyWith(modelProvider: null).modelProvider, isNull);
+      expect(RoomInfo.fromJson(room.toJson()).modelId, 'id-a');
     });
 
     test('context usage round-trips through toJson', () {
@@ -100,6 +111,58 @@ void main() {
       expect(r.cwd, isNull);
     });
 
+    test('announcements accept flat and nested model identity', () {
+      const model = {
+        'model': 'Shared',
+        'model_provider': 'provider-a',
+        'model_id': 'id-a',
+      };
+      for (final fields in [
+        model,
+        {'meta': model},
+      ]) {
+        final r =
+            ControlInbound.tryFromJson({
+                  'type': 'room_announced',
+                  'peer': 'epk_A',
+                  'room_id': 'main',
+                  'started_at': 1,
+                  ...fields,
+                })!
+                as RoomAnnounced;
+        expect(
+          (r.model, r.modelProvider, r.modelId),
+          ('Shared', 'provider-a', 'id-a'),
+        );
+      }
+    });
+
+    test('model metadata patches distinguish omission from explicit null', () {
+      RoomMetaUpdated patch(Map<String, dynamic> meta) =>
+          ControlInbound.tryFromJson({
+                'type': 'room_meta_updated',
+                'peer': 'epk_A',
+                'room_id': 'main',
+                'meta': meta,
+              })!
+              as RoomMetaUpdated;
+      expect(patch({'thinking': 'high'}).updatesModel, isFalse);
+      final identityOnly = patch({
+        'model_provider': 'provider-b',
+        'model_id': 'id-b',
+      });
+      expect(identityOnly.hasModel, isFalse);
+      expect(identityOnly.updatesModel, isTrue);
+      expect(
+        (identityOnly.modelProvider, identityOnly.modelId),
+        ('provider-b', 'id-b'),
+      );
+      final clear = patch({'model_id': null});
+      expect(clear.hasModelId, isTrue);
+      expect(clear.modelId, isNull);
+      expect(clear.updatesModel, isTrue);
+    });
+
     test('room_ended parses', () {
       final c = ControlInbound.tryFromJson({
         'type': 'room_ended',
@@ -123,11 +186,11 @@ void main() {
             'name': 'one',
             'cwd': '/one',
             'started_at': 1000,
+            'model': 'Shared',
+            'model_provider': 'provider-a',
+            'model_id': 'id-a',
           },
-          {
-            'room_id': 'r2',
-            'started_at': 2000,
-          },
+          {'room_id': 'r2', 'started_at': 2000, 'model': 'Shared'},
         ],
       });
       expect(c, isA<RoomsSnapshot>());
@@ -138,6 +201,10 @@ void main() {
       expect(r.rooms[0].cwd, '/one');
       expect(r.rooms[1].name, isNull);
       expect(r.rooms[1].cwd, isNull);
+      expect(r.rooms[0].modelProvider, 'provider-a');
+      expect(r.rooms[0].modelId, 'id-a');
+      expect(r.rooms[1].modelProvider, isNull);
+      expect(r.rooms[1].modelId, isNull);
     });
 
     test(

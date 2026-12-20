@@ -35,6 +35,8 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
   int _modelSeq = 0;
   int _thinkingSeq = 0;
   int _catalogueSeq = 0;
+  int _modelRevision = 0;
+  ActiveRoomMeta? _meta;
 
   QuickActionsViewModel(this._repo, [this._prefs])
     : super(const QuickActionsIdle()) {
@@ -43,7 +45,9 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
     // highlight (instead of a flash of "null" while the stream
     // delivers its first event).
     _adoptMeta(_repo.activeRoomMeta);
-    _metaSub = _repo.activeRoomMetaStream.listen(_adoptMeta);
+    _metaSub = _repo.activeRoomMetaStream.listen((_) {
+      _adoptMeta(_repo.activeRoomMeta);
+    });
   }
 
   /// Snackbar feed: one string per failure. The page listens with a
@@ -52,8 +56,10 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
   Stream<String> get errors => _errorController.stream;
 
   ThinkingLevel? get currentThinking => state.currentThinking;
-  WireModel? get currentModel => state.currentModel;
-  String? get currentModelName => state.currentModelName;
+  WireModel? get currentModel => state.selection.details;
+  String? get currentModelName => state.selection.name;
+  String? get currentModelProvider => state.selection.provider;
+  String? get currentModelId => state.selection.id;
 
   // ---------------------------------------------------------------------------
   // Per-room tool-calls toggle
@@ -139,35 +145,39 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
   Future<void> setModel(WireModel model) async {
     // Optimistic highlight — flip the current model immediately so the
     // picker row reflects the tap before the round-trip resolves.
+    _adoptMeta(_repo.activeRoomMeta);
     final seq = ++_modelSeq;
-    final previous = state.currentModel;
-    final previousName = state.currentModelName;
-    _emitIfAlive(QuickActionsBusy(
-      action: ActionName.modelSet,
-      currentModel: model,
-      currentModelName: model.name,
-      currentThinking: state.currentThinking,
-    ));
+    final revision = _modelRevision;
+    _catalogueSeq++;
+    final previous = state.selection;
+    _emitIfAlive(
+      QuickActionsBusy(
+        action: ActionName.modelSet,
+        selection: _selectionFor(model),
+        currentThinking: state.currentThinking,
+      ),
+    );
     try {
       await _repo.setModel(model.provider, model.id);
-      // A newer tap owns the state now; keep its optimistic value instead of
-      // reverting the UI to this (older) model.
+      _adoptMeta(_repo.activeRoomMeta);
       if (seq != _modelSeq) return;
-      _emitIfAlive(QuickActionsIdle(
-        currentModel: model,
-        currentModelName: model.name,
-        currentThinking: state.currentThinking,
-      ));
-    } on ActionFailure catch (e) {
-      _errorController.add(e.message);
-      // Only roll back if nothing newer was requested meanwhile — otherwise
-      // this stale failure would erase a later (successful) selection.
-      if (seq == _modelSeq) {
-        _emitIfAlive(QuickActionsIdle(
-          currentModel: previous,
-          currentModelName: previousName,
+      _emitIfAlive(
+        QuickActionsIdle(
+          // Prefer a room update that arrived since this request was sent.
+          selection: state.selection,
           currentThinking: state.currentThinking,
-        ));
+        ),
+      );
+    } on ActionFailure catch (e) {
+      if (!_disposed) _errorController.add(e.message);
+      _adoptMeta(_repo.activeRoomMeta);
+      if (seq == _modelSeq) {
+        _emitIfAlive(
+          QuickActionsIdle(
+            selection: revision == _modelRevision ? previous : state.selection,
+            currentThinking: state.currentThinking,
+          ),
+        );
       }
       rethrow;
     }
@@ -176,12 +186,13 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
   Future<void> setThinking(ThinkingLevel level) async {
     final seq = ++_thinkingSeq;
     final previous = state.currentThinking;
-    _emitIfAlive(QuickActionsBusy(
-      action: ActionName.thinkingSet,
-      currentThinking: level,
-      currentModel: state.currentModel,
-      currentModelName: state.currentModelName,
-    ));
+    _emitIfAlive(
+      QuickActionsBusy(
+        action: ActionName.thinkingSet,
+        currentThinking: level,
+        selection: state.selection,
+      ),
+    );
     try {
       await _repo.setThinking(level);
       if (seq != _thinkingSeq) return;
@@ -193,19 +204,21 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
       // now the room carries the level the SDK actually applied. Prefer it: on
       // the clamp-with-no-change path no second broadcast will ever correct a
       // request-valued display.
-      _emitIfAlive(QuickActionsIdle(
-        currentThinking: _repo.activeRoomMeta.thinking ?? level,
-        currentModel: state.currentModel,
-        currentModelName: state.currentModelName,
-      ));
+      _emitIfAlive(
+        QuickActionsIdle(
+          currentThinking: _repo.activeRoomMeta.thinking ?? level,
+          selection: state.selection,
+        ),
+      );
     } on ActionFailure catch (e) {
-      _errorController.add(e.message);
+      if (!_disposed) _errorController.add(e.message);
       if (seq == _thinkingSeq) {
-        _emitIfAlive(QuickActionsIdle(
-          currentThinking: previous,
-          currentModel: state.currentModel,
-          currentModelName: state.currentModelName,
-        ));
+        _emitIfAlive(
+          QuickActionsIdle(
+            currentThinking: previous,
+            selection: state.selection,
+          ),
+        );
       }
       rethrow;
     }
@@ -215,98 +228,129 @@ class QuickActionsViewModel extends ViewModel<QuickActionsState> {
   /// picker. Throws [ActionFailure] on disconnect / timeout — the
   /// picker widget catches and renders an error placeholder.
   Future<ModelsCatalogue> loadModels({bool forceRefresh = false}) async {
+    _adoptMeta(_repo.activeRoomMeta);
     final seq = ++_catalogueSeq;
     try {
       final catalogue = await _repo.listModels(forceRefresh: forceRefresh);
-      // Only the LATEST request may adopt `current`: a slow earlier reply
-      // would otherwise reinstate a model the Pi (or another client) already
-      // moved past.
-      if (seq == _catalogueSeq && catalogue.current != null) {
-        _emitIfAlive(QuickActionsIdle(
-          currentModel: catalogue.current,
-          currentModelName: catalogue.current?.name ?? state.currentModelName,
-          currentThinking: state.currentThinking,
-        ));
+      final meta = _repo.activeRoomMeta;
+      _adoptMeta(meta);
+      if (seq == _catalogueSeq && _busyAction != ActionName.modelSet) {
+        _emitSelection(_selectionFromMeta(meta, catalogue.currentFor(meta)));
       }
       return catalogue;
     } on ActionFailure catch (e) {
-      _errorController.add(e.message);
+      if (!_disposed) _errorController.add(e.message);
       rethrow;
     }
   }
 
-  // ---------------------------------------------------------------------------
+  ActionName? get _busyAction => switch (state) {
+    QuickActionsBusy(:final action) => action,
+    _ => null,
+  };
 
-  /// Plan/28 Wave D — react to a room-meta snapshot. Adopts the
-  /// thinking level (always — the relay is the source of truth) and
-  /// the model name (when present). Leaves the structured
-  /// [currentModel] alone because the meta only carries a display
-  /// name, not the full [WireModel]; the picker can call
-  /// [loadModels] when it needs the structured record.
-  void _adoptMeta(ActiveRoomMeta meta) {
-    if (_disposed) return;
-    final cur = state;
-    // Compose the next state preserving the busy-action flag so an
-    // in-flight call doesn't lose its spinner mid-update. A room that has
-    // never published a level (a headless daemon whose SDK call didn't
-    // resolve one) defaults to a concrete level instead of leaving the
-    // control blank.
-    final nextThinking =
-        meta.thinking ?? cur.currentThinking ?? ThinkingLevel.medium;
-    final nextModelName = meta.model ?? cur.currentModelName;
-    // If the meta's model differs from the structured `currentModel`
-    // name (external switch), drop the structured model so the picker
-    // re-fetches on next open.
-    WireModel? nextModel = cur.currentModel;
-    if (meta.model != null &&
-        cur.currentModel != null &&
-        cur.currentModel!.name != meta.model) {
-      nextModel = null;
-    }
+  static ModelSelection _selectionFor(WireModel model) => (
+    name: model.name,
+    provider: model.provider,
+    id: model.id,
+    details: model,
+  );
 
-    QuickActionsState next;
-    if (cur is QuickActionsBusy) {
-      next = QuickActionsBusy(
-        action: cur.action,
-        currentThinking: nextThinking,
-        currentModel: nextModel,
-        currentModelName: nextModelName,
-      );
-    } else {
-      next = QuickActionsIdle(
-        currentThinking: nextThinking,
-        currentModel: nextModel,
-        currentModelName: nextModelName,
-      );
-    }
-    if (next == cur) return;
-    emit(next);
+  static ModelSelection _selectionFromMeta(
+    ActiveRoomMeta meta,
+    WireModel? details,
+  ) => (
+    name: meta.model ?? details?.name,
+    provider: meta.modelProvider ?? details?.provider,
+    id: meta.modelId ?? details?.id,
+    details: details,
+  );
+
+  void _emitSelection(ModelSelection selection) {
+    final action = _busyAction;
+    final thinking = state.currentThinking;
+    _emitIfAlive(
+      action == null
+          ? QuickActionsIdle(selection: selection, currentThinking: thinking)
+          : QuickActionsBusy(
+              action: action,
+              selection: selection,
+              currentThinking: thinking,
+            ),
+    );
   }
 
-  Future<void> _runVoid(
-    ActionName action,
-    Future<void> Function() body,
-  ) async {
-    _emitIfAlive(QuickActionsBusy(
-      action: action,
-      currentThinking: state.currentThinking,
-      currentModel: state.currentModel,
-      currentModelName: state.currentModelName,
-    ));
+  void _adoptMeta(ActiveRoomMeta meta) {
+    if (_disposed) return;
+    final previous = _meta;
+    if (previous == meta) return;
+    _meta = meta;
+    final changedRoom =
+        previous?.peerEpk != meta.peerEpk || previous?.roomId != meta.roomId;
+    final changedModel = previous?.modelScope != meta.modelScope;
+    if (changedModel) {
+      _modelRevision++;
+      _catalogueSeq++;
+    }
+    if (changedRoom) {
+      _modelSeq++;
+      _thinkingSeq++;
+    }
+    final cur = state.selection;
+    final sameIdentity =
+        meta.modelProvider != null &&
+        meta.modelId != null &&
+        meta.modelProvider == cur.provider &&
+        meta.modelId == cur.id;
+    final selection = changedModel
+        ? _selectionFromMeta(
+            meta,
+            !changedRoom && sameIdentity ? cur.details : null,
+          )
+        : cur;
+    final nextThinking =
+        meta.thinking ??
+        (changedRoom ? null : state.currentThinking) ??
+        ThinkingLevel.medium;
+    final action = changedRoom ? null : _busyAction;
+    _emitIfAlive(
+      action == null
+          ? QuickActionsIdle(
+              selection: selection,
+              currentThinking: nextThinking,
+            )
+          : QuickActionsBusy(
+              action: action,
+              selection: selection,
+              currentThinking: nextThinking,
+            ),
+    );
+  }
+
+  Future<void> _runVoid(ActionName action, Future<void> Function() body) async {
+    _emitIfAlive(
+      QuickActionsBusy(
+        action: action,
+        currentThinking: state.currentThinking,
+        selection: state.selection,
+      ),
+    );
     try {
       await body();
-      _emitIfAlive(QuickActionsIdle(
-        currentThinking: state.currentThinking,
-        currentModel: state.currentModel,
-        currentModelName: state.currentModelName,
-      ));
+      _emitIfAlive(
+        QuickActionsIdle(
+          currentThinking: state.currentThinking,
+          selection: state.selection,
+        ),
+      );
     } on ActionFailure catch (e) {
-      _emitIfAlive(QuickActionsIdle(
-        currentThinking: state.currentThinking,
-        currentModel: state.currentModel,
-        currentModelName: state.currentModelName,
-      ));
-      _errorController.add(e.message);
+      _emitIfAlive(
+        QuickActionsIdle(
+          currentThinking: state.currentThinking,
+          selection: state.selection,
+        ),
+      );
+      if (!_disposed) _errorController.add(e.message);
       rethrow;
     }
   }

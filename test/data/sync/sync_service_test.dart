@@ -1023,7 +1023,9 @@ void main() {
         peer: s.epk,
         roomId: 'main',
         startedAt: 0,
-        model: 'Claude Opus 4.7', // stale cached value
+        model: 'Qwen3.8-27B', // same display name, stale identity
+        modelProvider: 'another-provider',
+        modelId: 'other-id',
       ),
     );
     await _settle();
@@ -1045,7 +1047,11 @@ void main() {
       ),
     );
     await _settle();
-    expect(s.conn.roomsFor(s.epk).single.model, 'Qwen3.8-27B');
+    final room = s.conn.roomsFor(s.epk).single;
+    expect(
+      (room.model, room.modelProvider, room.modelId),
+      ('Qwen3.8-27B', 'vllm', 'qwen3-27b'),
+    );
     s.conn.dispose();
     s.sync.dispose();
   });

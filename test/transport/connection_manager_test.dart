@@ -12,6 +12,8 @@ import 'package:app/pairing/pair_request_flow.dart';
 import 'package:app/pairing/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/fake_secure_storage.dart';
+
 // ---------------------------------------------------------------------------
 // Fake infrastructure
 // ---------------------------------------------------------------------------
@@ -1482,6 +1484,100 @@ void _registerRoomsTests() {
         expect(cm.roomsFor('epk_test').single.model, 'gpt-4o');
 
         cm.dispose();
+      },
+    );
+
+    test(
+      'room identity survives storage and does not carry into legacy updates',
+      () async {
+        final ch = _ControllableChannel();
+        final secure = FakeSecureStorage();
+        final storage = PairingStorage(secure);
+        final peer = _fakePeer();
+        await storage.savePeer(peer);
+        final cm = ConnectionManager(
+          factory: (_, _) async => ch,
+          storage: storage,
+          emitDebounce: Duration.zero,
+        );
+        addTearDown(cm.dispose);
+        await cm.connectTo(peer);
+        final changed = Completer<void>();
+        void onSaved() {
+          if (!changed.isCompleted) changed.complete();
+        }
+
+        storage.addListener(onSaved);
+        ch.pushControl(
+          const RoomAnnounced(
+            peer: 'epk_test',
+            roomId: 'main',
+            startedAt: 1,
+            model: 'Shared',
+            modelProvider: 'provider-a',
+            modelId: 'id-a',
+          ),
+        );
+        await changed.future;
+        storage.removeListener(onSaved);
+        final restored = ConnectionManager(
+          factory: (_, _) async => _ControllableChannel(),
+          storage: PairingStorage(secure),
+          emitDebounce: Duration.zero,
+        );
+        addTearDown(restored.dispose);
+        await restored.boot();
+        final cached = restored.roomsFor(peer.remoteEpk).single;
+        expect(
+          (cached.model, cached.modelProvider, cached.modelId),
+          ('Shared', 'provider-a', 'id-a'),
+        );
+
+        Future<RoomInfo> update(Map<String, dynamic> frame) async {
+          final received = cm.roomsStream.first;
+          ch.pushControl(
+            ControlInbound.tryFromJson({'peer': 'epk_test', ...frame})!,
+          );
+          await received;
+          return cm.roomsFor(peer.remoteEpk).single;
+        }
+
+        Future<RoomInfo> patch(Map<String, dynamic> meta) => update({
+          'type': 'room_meta_updated',
+          'room_id': 'main',
+          'meta': meta,
+        });
+
+        var room = await patch({'working': true});
+        expect((room.modelProvider, room.modelId), ('provider-a', 'id-a'));
+        room = await patch({
+          'model_provider': 'provider-b',
+          'model_id': 'id-b',
+        });
+        expect(
+          (room.model, room.modelProvider, room.modelId),
+          ('Shared', 'provider-b', 'id-b'),
+        );
+        room = await patch({'model': 'Shared', 'model_provider': 'provider-c'});
+        expect((room.modelProvider, room.modelId), ('provider-c', null));
+        room = await patch({'model': 'Shared'});
+        expect((room.modelProvider, room.modelId), (null, null));
+        room = await patch({
+          'model': 'Shared',
+          'model_provider': 'provider-c',
+          'model_id': 'id-c',
+        });
+        expect((room.modelProvider, room.modelId), ('provider-c', 'id-c'));
+        room = await update({
+          'type': 'rooms',
+          'rooms': [
+            {'room_id': 'main', 'started_at': 1, 'model': 'Shared'},
+          ],
+        });
+        expect(
+          (room.model, room.modelProvider, room.modelId),
+          ('Shared', null, null),
+        );
       },
     );
 

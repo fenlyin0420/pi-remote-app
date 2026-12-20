@@ -314,32 +314,63 @@ void main() {
     vm.dispose();
   });
 
-  test('a model change re-resolves vision', () async {
-    final actions = _FakeActions()
-      ..catalogue = ModelsCatalogue(
-        models: [_model(vision: true)],
-        current: _model(vision: true),
+  test(
+    'same-name model changes resolve vision from the room identity',
+    () async {
+      const vision = WireModel(
+        id: 'm',
+        name: 'Shared',
+        provider: 'vision',
+        reasoning: false,
+        contextWindow: 1000,
+        vision: true,
       );
-    final vm = AttachmentViewModel(
-      _FakePicker(),
-      _FakeAnyPicker(),
-      _FakeUploads(),
-      actions,
-    );
-    await Future<void>.delayed(Duration.zero);
-    expect(vm.state.visionSupported, isTrue);
+      const text = WireModel(
+        id: 'm',
+        name: 'Shared',
+        provider: 'text',
+        reasoning: false,
+        contextWindow: 1000,
+        vision: false,
+      );
+      final actions = _FakeActions()
+        ..catalogue = const ModelsCatalogue(
+          models: [vision, text],
+          current: vision,
+        );
+      actions.pushMeta(
+        const ActiveRoomMeta(
+          model: 'Shared',
+          modelProvider: 'vision',
+          modelId: 'm',
+        ),
+      );
+      final vm = AttachmentViewModel(
+        _FakePicker(),
+        _FakeAnyPicker(),
+        _FakeUploads(),
+        actions,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(vm.state.visionSupported, isTrue);
 
-    // Pi switched to a text-only model.
-    actions.catalogue = ModelsCatalogue(
-      models: [_model(vision: false, name: 'TextOnly')],
-      current: _model(vision: false, name: 'TextOnly'),
-    );
-    actions.pushMeta(const ActiveRoomMeta(model: 'TextOnly'));
-    await Future<void>.delayed(Duration.zero);
+      actions.pushMeta(
+        const ActiveRoomMeta(
+          model: 'Shared',
+          modelProvider: 'text',
+          modelId: 'm',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(vm.state.visionSupported, isFalse);
 
-    expect(vm.state.visionSupported, isFalse);
-    vm.dispose();
-  });
+      actions.catalogue = const ModelsCatalogue(models: [text]);
+      actions.pushMeta(const ActiveRoomMeta(model: 'Shared'));
+      await Future<void>.delayed(Duration.zero);
+      expect(vm.state.visionSupported, isNull);
+      vm.dispose();
+    },
+  );
 
   test('pickFile attaches a text file; the file never counts as an image',
       () async {

@@ -32,6 +32,25 @@ String? roomLabel(RoomInfo? room) {
   return folderName(cwd);
 }
 
+/// Model display label shared by the room tile, chat bar and Quick Actions.
+/// Only show a provider for a complete identity. The ID is a fallback if no
+/// display name was published. Clip the name first to leave room for the
+/// provider in single-line labels.
+String? modelLabel(
+  String? name, {
+  String? provider,
+  String? id,
+  int maxName = 0,
+}) {
+  final hasIdentity = provider?.isNotEmpty == true && id?.isNotEmpty == true;
+  final label = name?.isNotEmpty == true ? name : (hasIdentity ? id : null);
+  if (label == null || label.isEmpty) return null;
+  final clipped = maxName > 0 && label.length > maxName
+      ? '${label.substring(0, maxName - 1)}…'
+      : label;
+  return hasIdentity ? '$clipped · $provider' : clipped;
+}
+
 /// The folder name a room in [cwd] would carry by default (the last
 /// non-empty path segment) — the Pi's `defaultAgentName` equivalent.
 String? folderName(String cwd) {

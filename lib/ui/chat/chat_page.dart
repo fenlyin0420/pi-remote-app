@@ -254,11 +254,13 @@ class _ChatPageState extends State<ChatPage> {
     // ViewModel sources from `isRoomLive`).
     final colors = context.colors;
     final vm = context.watch<ChatViewModel>();
-    final prefs = context.watch<Preferences>();
     final room = vm.activeRoom;
-    // LOCAL (fenlyin): model + provider. The provider half fills in once the
-    // model catalogue has been fetched (see ActionsRepository._recordProviders).
-    final modelLabel = prefs.modelLabel(room?.model, maxName: 20);
+    final runningModelLabel = modelLabel(
+      room?.model,
+      provider: room?.modelProvider,
+      id: room?.modelId,
+      maxName: 20,
+    );
     // Plan/32g — until the VM has read a real runtime, trust the `initialOnline`
     // hint Home passed (the tile's live dot) so the status dot doesn't flash
     // "reconnecting" on the default runtime. The live signal takes over once
@@ -316,10 +318,10 @@ class _ChatPageState extends State<ChatPage> {
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    if (modelLabel != null)
+                    if (runningModelLabel != null)
                       Flexible(
                         child: Text(
-                          modelLabel,
+                          runningModelLabel,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: kMonoFamily,
@@ -389,16 +391,18 @@ class _ChatPageState extends State<ChatPage> {
             onPressed: () {
               final p = vm.activePeer;
               if (p != null) {
+                final activeRoom = vm.activeRoom;
                 _showSessionInfo(
                   context,
                   p,
-                  vm.activeRoom,
+                  activeRoom,
                   roomName,
                   vm,
-                  // LOCAL (fenlyin): resolved here, where Preferences is in
-                  // scope — the dialog lives on a route above the page's
-                  // providers and cannot watch it itself.
-                  prefs.modelLabel(vm.activeRoom?.model),
+                  modelLabel(
+                    activeRoom?.model,
+                    provider: activeRoom?.modelProvider,
+                    id: activeRoom?.modelId,
+                  ),
                 );
               }
             },

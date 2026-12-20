@@ -166,7 +166,14 @@ void main() {
       final boxes = LocalBoxes();
       final sync = SyncService(conn, boxes);
       final read = SessionReadRepository(boxes);
-      final prefs = Preferences(_FakeSecureStorage());
+      final secure = _FakeSecureStorage();
+      // An older app may have persisted a provider inferred from a catalogue.
+      await secure.write(
+        key: 'prefs.model_providers',
+        value: '{"mac-model":"guessed"}',
+      );
+      final prefs = Preferences(secure);
+      await prefs.load();
       await prefs.setSelectedRoom(epk: kEpk, roomId: 'main');
       final actions = ActionsRepository(conn);
       final vm = ChatViewModel(read, sync, conn, prefs, _FakeStorage(), VisibleSession());
@@ -203,6 +210,8 @@ void main() {
           roomId: 'main',
           startedAt: 0,
           model: 'mac-model',
+          modelProvider: 'anthropic',
+          modelId: 'mac-id',
         ),
       );
       // Let the announce frame + VM propagation settle (the debounced
@@ -210,15 +219,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 10));
       await tester.pump();
 
-      // Line 2 = model (from the room announce).
-      expect(find.text('mac-model'), findsOneWidget);
-      // LOCAL (fenlyin): once the catalogue has taught the app the provider,
-      // line 2 names it too — matched by display name, which is all the wire's
-      // `room_meta.model` carries.
-      await prefs.rememberModelProviders({'mac-model': 'anthropic'});
-      await tester.pump();
       expect(find.text('mac-model · anthropic'), findsOneWidget);
-      expect(find.text('mac-model'), findsNothing);
       // Line 1 = room title (from initialTitle) — distinct from the device, so
       // we know the subtitle isn't just echoing the title fallback.
       expect(find.text('My Project'), findsOneWidget);
@@ -238,13 +239,25 @@ void main() {
         const RoomMetaUpdated(
           peer: 'test-peer-epk',
           roomId: 'main',
-          model: 'switched-model',
+          model: 'mac-model',
+          modelProvider: 'openai',
+          modelId: 'mac-id',
         ),
       );
       await tester.pump(const Duration(milliseconds: 10));
       await tester.pump();
-      expect(find.text('switched-model'), findsOneWidget);
-      expect(find.text('mac-model'), findsNothing);
+      expect(find.text('mac-model · openai'), findsOneWidget);
+      expect(find.text('mac-model · anthropic'), findsNothing);
+
+      // Legacy metadata with the same display name carries no identity.
+      fakeChannel._control.add(
+        const RoomMetaUpdated(peer: kEpk, roomId: 'main', model: 'mac-model'),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.pump();
+      expect(find.text('mac-model'), findsOneWidget);
+      expect(find.text('mac-model · openai'), findsNothing);
+      expect(find.text('mac-model · guessed'), findsNothing);
 
       // Unmount + dispose in-body (the framework's pending-timer check runs
       // before addTearDown; conn's watchdog must be cancelled here).

@@ -65,7 +65,8 @@ class AttachmentViewModel extends ViewModel<AttachmentState> {
   bool _picking = false;
 
   StreamSubscription<ActiveRoomMeta>? _metaSub;
-  bool _resolvingVision = false;
+  ActiveRoomMeta? _visionMeta;
+  int _visionRequest = 0;
 
   final StreamController<AttachHint> _hints =
       StreamController<AttachHint>.broadcast();
@@ -400,33 +401,22 @@ class AttachmentViewModel extends ViewModel<AttachmentState> {
   // ---------------------------------------------------------------------------
 
   Future<void> _refreshVision() async {
-    // A meta change during the fetch needs no second round-trip: [_resolveVision]
-    // reads the room's model AFTER the await, so the fresh name is what decides
-    // — and the repo has already dropped the catalogue when the name changed.
-    if (_resolvingVision) return;
-    _resolvingVision = true;
+    final meta = _actions.activeRoomMeta;
+    if (_visionMeta?.modelScope == meta.modelScope) return;
+    _visionMeta = meta;
+    final request = ++_visionRequest;
+    _setVision(null);
     try {
-      // Cached per (peer, room) by the repo; only the round-trip after a real
-      // model change actually hits the Pi.
       final catalogue = await _actions.listModels();
-      _setVision(_resolveVision(catalogue));
+      if (request == _visionRequest &&
+          _actions.activeRoomMeta.modelScope == meta.modelScope) {
+        _setVision(catalogue.currentFor(meta)?.vision);
+      }
     } catch (_) {
-      // Offline / no catalogue yet → leave vision unknown (don't gate).
-    } finally {
-      _resolvingVision = false;
+      // Offline / no catalogue yet → leave vision unknown and let the next
+      // metadata event retry.
+      if (request == _visionRequest) _visionMeta = null;
     }
-  }
-
-  bool? _resolveVision(ModelsCatalogue catalogue) {
-    final current = catalogue.current;
-    if (current != null) return current.vision;
-    // No explicit current (older Pi) — match the active room's model name, but
-    // only on a UNIQUE hit: two providers exposing the same display name would
-    // otherwise decide the attachment gate by catalogue order.
-    final name = _actions.activeRoomMeta.model;
-    if (name == null) return null;
-    final matches = catalogue.models.where((m) => m.name == name).toList();
-    return matches.length == 1 ? matches.single.vision : null;
   }
 
   void _emitTray(List<AttachmentItem> items) {
@@ -449,6 +439,7 @@ class AttachmentViewModel extends ViewModel<AttachmentState> {
 
   @override
   void dispose() {
+    _visionRequest++;
     _metaSub?.cancel();
     _hints.close();
     super.dispose();

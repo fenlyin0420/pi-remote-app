@@ -199,6 +199,7 @@ class _ProviderTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final current = context.watch<QuickActionsViewModel>().state.selection;
     final providers = <String>{
       for (final m in catalogue.models) m.provider,
     }.toList()
@@ -243,8 +244,8 @@ class _ProviderTabs extends StatelessWidget {
                 Divider(color: colors.border, height: 1, thickness: 1),
             itemBuilder: (_, i) {
               final m = filtered[i];
-              final isCurrent = catalogue.current?.id == m.id &&
-                  catalogue.current?.provider == m.provider;
+              final isCurrent =
+                  current.id == m.id && current.provider == m.provider;
               return _ModelTile(
                 model: m,
                 current: isCurrent,

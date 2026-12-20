@@ -24,6 +24,8 @@ class PersistedRoom {
   /// Plan 18 — last-known model the Pi-extension is running with.
   /// Persisted so the subtitle survives cold starts.
   final String? model;
+  final String? modelProvider;
+  final String? modelId;
 
   /// Plan/42 — last published context usage. Persisted so the
   /// session-info row survives cold starts.
@@ -36,6 +38,8 @@ class PersistedRoom {
     this.cwd,
     this.localName,
     this.model,
+    this.modelProvider,
+    this.modelId,
     this.context,
   });
 
@@ -46,6 +50,8 @@ class PersistedRoom {
     'started_at': startedAt,
     'local_name': localName,
     'model': model,
+    if (modelProvider != null) 'model_provider': modelProvider,
+    if (modelId != null) 'model_id': modelId,
     if (context != null)
       'context': {'used': context!.used, 'limit': context!.limit},
   };
@@ -57,6 +63,8 @@ class PersistedRoom {
     startedAt: (j['started_at'] as num).toInt(),
     localName: j['local_name'] as String?,
     model: j['model'] as String?,
+    modelProvider: j['model_provider'] as String?,
+    modelId: j['model_id'] as String?,
     context: _parsePersistedContext(j),
   );
 
@@ -74,6 +82,8 @@ class PersistedRoom {
     int? startedAt,
     Object? localName = _unset,
     Object? model = _unset,
+    Object? modelProvider = _unset,
+    Object? modelId = _unset,
     Object? context = _unset,
   }) => PersistedRoom(
     roomId: roomId,
@@ -83,9 +93,11 @@ class PersistedRoom {
     localName: identical(localName, _unset)
         ? this.localName
         : localName as String?,
-    model: identical(model, _unset)
-        ? this.model
-        : model as String?,
+    model: identical(model, _unset) ? this.model : model as String?,
+    modelProvider: identical(modelProvider, _unset)
+        ? this.modelProvider
+        : modelProvider as String?,
+    modelId: identical(modelId, _unset) ? this.modelId : modelId as String?,
     context: identical(context, _unset)
         ? this.context
         : context as RoomContextUsage?,

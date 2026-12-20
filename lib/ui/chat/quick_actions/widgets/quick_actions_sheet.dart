@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app/config/dependencies.dart';
 import 'package:app/data/actions/actions_repository.dart' show ActionFailure;
 import 'package:app/data/preferences/preferences.dart';
+import 'package:app/domain/value_objects/session_label.dart';
 import 'package:app/protocol/protocol.dart';
 import 'package:app/routing/adaptive.dart';
 import 'package:app/ui/core/themes/themes.dart';
@@ -84,11 +85,6 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
   @override
   void initState() {
     super.initState();
-    // The per-room prefs feed the model row's "name · provider" label on
-    // the very first build, so resolve them synchronously here — waiting
-    // for a post-frame callback rendered the bare model name first and
-    // only picked the provider up on a later rebuild. The VM's `prefs`
-    // is fixed at construction, so a plain read is exact.
     _prefs = context.read<QuickActionsViewModel>().preferences;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -108,15 +104,6 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
 
   void _showError(String message) =>
       _toast(message, widget.messenger.context.colors.error);
-
-  /// LOCAL (fenlyin): the running model plus its provider when the model
-  /// catalogue has taught us one ("Claude Opus 4.7 · anthropic"). Falls back
-  /// to the bare `room_meta.model` name while providers aren't known (and in
-  /// tests, where the VM carries no [Preferences]).
-  String? _modelLabel(QuickActionsViewModel vm) {
-    final name = vm.currentModelName ?? vm.currentModel?.name;
-    return _prefs?.modelLabel(name) ?? name;
-  }
 
   /// Toasts go through the chat scaffold's messenger (captured before the
   /// sheet opened) so success/failure feedback survives the sheet being
@@ -184,7 +171,11 @@ class _QuickActionsSheetBodyState extends State<QuickActionsSheetBody> {
             ),
             const _Divider(),
             _ModelRow(
-              currentLabel: _modelLabel(vm),
+              currentLabel: modelLabel(
+                vm.currentModelName,
+                provider: vm.currentModelProvider,
+                id: vm.currentModelId,
+              ),
               busy: busyAction == ActionName.modelSet,
               onTap: () => _openModelPicker(vm),
             ),

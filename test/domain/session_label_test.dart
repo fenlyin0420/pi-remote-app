@@ -20,6 +20,28 @@ RoomInfo _room({String? name, String? cwd}) =>
     RoomInfo(roomId: 'room-a', name: name, cwd: cwd, startedAt: 0);
 
 void main() {
+  test('modelLabel uses explicit identity and clips the name first', () {
+    expect(modelLabel('Claude Opus 4.7'), 'Claude Opus 4.7');
+    expect(
+      modelLabel('Claude Opus 4.7', provider: 'anthropic'),
+      'Claude Opus 4.7',
+    );
+    expect(
+      modelLabel(
+        'Claude Opus 4.7',
+        provider: 'anthropic',
+        id: 'opus',
+        maxName: 8,
+      ),
+      'Claude … · anthropic',
+    );
+    expect(
+      modelLabel(null, provider: 'anthropic', id: 'opus'),
+      'opus · anthropic',
+    );
+    expect(modelLabel('', provider: 'anthropic'), isNull);
+  });
+
   group('deviceLabel', () {
     test('prefers the user nickname', () {
       expect(deviceLabel(_peer(nickname: 'phone-mac')), 'phone-mac');

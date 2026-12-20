@@ -1,5 +1,13 @@
 import 'package:app/protocol/protocol.dart';
 
+/// The room may publish identity before the picker fetches model details.
+typedef ModelSelection = ({
+  String? name,
+  String? provider,
+  String? id,
+  WireModel? details,
+});
+
 /// Plan/28 Wave C — state for the Quick Actions bottom sheet ViewModel.
 ///
 /// The sheet only needs to know "is anything in-flight?" plus the last
@@ -9,37 +17,24 @@ import 'package:app/protocol/protocol.dart';
 /// after a failure.
 sealed class QuickActionsState {
   final ThinkingLevel? currentThinking;
-  final WireModel? currentModel;
-  /// Plan/28 Wave D — display name from `room_meta.model`. Survives
-  /// across picker opens and is shown in the bottom-sheet Model row
-  /// when the structured [currentModel] hasn't been loaded yet (the
-  /// catalogue is fetched lazily; meanwhile the room broadcast already
-  /// tells us which model is in use).
-  final String? currentModelName;
+  final ModelSelection selection;
   const QuickActionsState({
     this.currentThinking,
-    this.currentModel,
-    this.currentModelName,
+    this.selection = (name: null, provider: null, id: null, details: null),
   });
 }
 
 class QuickActionsIdle extends QuickActionsState {
-  const QuickActionsIdle({
-    super.currentThinking,
-    super.currentModel,
-    super.currentModelName,
-  });
+  const QuickActionsIdle({super.currentThinking, super.selection});
 
   @override
   bool operator ==(Object other) =>
       other is QuickActionsIdle &&
       other.currentThinking == currentThinking &&
-      other.currentModel == currentModel &&
-      other.currentModelName == currentModelName;
+      other.selection == selection;
 
   @override
-  int get hashCode =>
-      Object.hash(currentThinking, currentModel, currentModelName);
+  int get hashCode => Object.hash(currentThinking, selection);
 }
 
 class QuickActionsBusy extends QuickActionsState {
@@ -51,8 +46,7 @@ class QuickActionsBusy extends QuickActionsState {
   const QuickActionsBusy({
     required this.action,
     super.currentThinking,
-    super.currentModel,
-    super.currentModelName,
+    super.selection,
   });
 
   @override
@@ -60,10 +54,8 @@ class QuickActionsBusy extends QuickActionsState {
       other is QuickActionsBusy &&
       other.action == action &&
       other.currentThinking == currentThinking &&
-      other.currentModel == currentModel &&
-      other.currentModelName == currentModelName;
+      other.selection == selection;
 
   @override
-  int get hashCode =>
-      Object.hash(action, currentThinking, currentModel, currentModelName);
+  int get hashCode => Object.hash(action, currentThinking, selection);
 }

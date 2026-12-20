@@ -481,14 +481,16 @@ class SyncService extends Service {
   /// — stamped onto LIVE rows so their caption matches the Pi's per-message
   /// model from the next re-sync (the live wire frames carry no model).
   /// `null` when no room has reported one (older Pi builds).
-  String? get _activeRoomModel {
+  String? get _activeRoomModel => _activeRoom?.model;
+
+  RoomInfo? get _activeRoom {
     final epk = _activeEpk;
     if (epk == null) return null;
     // `roomsFor` normalizes the epk encoding (url-safe vs standard base64);
     // the raw map key would silently miss for url-safe peers.
     final rooms = _conn.roomsFor(epk);
     for (final r in rooms) {
-      if (r.roomId == _activeRoomId) return r.model;
+      if (r.roomId == _activeRoomId) return r;
     }
     return null;
   }
@@ -2051,9 +2053,18 @@ class SyncService extends Service {
     // the last assistant row made a fresh model switch look reverted on every
     // replay (re-enter a room / reconnect / session switch) — and it was
     // persisted, so the wrong model survived a cold start.
+    final activeRoom = _activeRoom;
     if (currentModel != null && currentModel.name.isNotEmpty) {
-      _conn.updateRoomModel(epk, room, currentModel.name);
-    } else if ((_activeRoomModel ?? '').isEmpty) {
+      _conn.updateRoomModel(
+        epk,
+        room,
+        currentModel.name,
+        modelProvider: currentModel.provider,
+        modelId: currentModel.id,
+      );
+    } else if ((activeRoom?.model ?? '').isEmpty &&
+        activeRoom?.modelProvider == null &&
+        activeRoom?.modelId == null) {
       // Older Pi without the snapshot: harmless self-heal only when the room
       // has NO model at all. Never let it override a model the Pi already
       // confirmed over `room_meta`, since a row can only be older than the

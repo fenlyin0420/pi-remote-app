@@ -1,9 +1,8 @@
-import 'package:app/data/preferences/preferences.dart';
+import 'package:app/domain/value_objects/session_label.dart';
 import 'package:app/pairing/storage.dart';
 import 'package:app/protocol/protocol.dart';
 import 'package:app/ui/core/themes/themes.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 /// A row in the Home list.
 ///
@@ -144,7 +143,6 @@ class _TitleBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final prefs = context.watch<Preferences>();
     final r = room;
     // Title preference: explicit room.name → cwd basename → peer
     // nickname → session name. The cwd path line was dropped on purpose
@@ -166,6 +164,13 @@ class _TitleBlock extends StatelessWidget {
           peer.nickname?.isNotEmpty == true ? peer.nickname! : peer.sessionName;
     }
 
+    final label = modelLabel(
+      r?.model,
+      provider: r?.modelProvider,
+      id: r?.modelId,
+      maxName: 20,
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -181,24 +186,16 @@ class _TitleBlock extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 3),
-        // Subtitle = the Pi-extension's model + provider (when surfaced via
-        // `room_announced` / `room_meta_updated`), else the legacy
-        // "Last paired" timestamp so the row keeps a stable height. The
-        // provider comes from the fetched model catalogue; while it is still
-        // unknown the subtitle is just the model name.
-        Builder(builder: (_) {
-          final label = prefs.modelLabel(room?.model, maxName: 20);
-          return Text(
-            label ?? 'Last paired: ${_relativeTime(peer.pairedAt)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: label != null ? colors.accent : colors.muted,
-              fontSize: 12,
-              fontFamily: kMonoFamily,
-            ),
-          );
-        }),
+        Text(
+          label ?? 'Last paired: ${_relativeTime(peer.pairedAt)}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: label != null ? colors.accent : colors.muted,
+            fontSize: 12,
+            fontFamily: kMonoFamily,
+          ),
+        ),
       ],
     );
   }

@@ -7,14 +7,11 @@
 import 'dart:async';
 
 import 'package:app/data/actions/actions_repository.dart';
-import 'package:app/data/preferences/preferences.dart';
 import 'package:app/data/transport/channel.dart';
 import 'package:app/data/transport/connection_manager.dart';
 import 'package:app/pairing/storage.dart';
 import 'package:app/protocol/protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import '../../support/fake_secure_storage.dart';
 
 class _FakeChannel implements IChannel, IControlLink {
   final _ctrl = StreamController<ServerMessage>.broadcast();
@@ -51,10 +48,7 @@ class _FakeStorage extends PairingStorage {
 }
 
 Future<({ActionsRepository repo, ConnectionManager cm, _FakeChannel ch})>
-_setup({
-  Duration timeout = const Duration(seconds: 5),
-  Preferences? prefs,
-}) async {
+_setup({Duration timeout = const Duration(seconds: 5)}) async {
   final ch = _FakeChannel();
   // emitDebounce: zero so rooms/presence updates flow synchronously
   // through the rooms stream and the ActionsRepository's reactive
@@ -65,7 +59,7 @@ _setup({
     storage: _FakeStorage(),
     emitDebounce: Duration.zero,
   );
-  final repo = ActionsRepository(cm, prefs: prefs, timeout: timeout);
+  final repo = ActionsRepository(cm, timeout: timeout);
   cm.adopt(
     ch,
     const PeerRecord(
@@ -287,39 +281,59 @@ void main() {
       s.cm.dispose();
     });
 
-    // LOCAL (fenlyin): the catalogue is the only place a provider is known —
-    // `room_meta.model` is a bare display name — so every fetched catalogue
-    // must teach Preferences the `name → provider` pairs the UI labels use.
-    test('a fetched catalogue records name → provider into Preferences',
-        () async {
-      final prefs = Preferences(FakeSecureStorage());
-      final s = await _setup(prefs: prefs);
-      final future = s.repo.listModels();
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-      final sent = s.ch.sent.single as ListModels;
-      const opus = WireModel(
-        id: 'claude-opus-4-7',
-        name: 'Claude Opus 4.7',
-        provider: 'anthropic',
-        reasoning: true,
-        contextWindow: 200000,
-      );
-      const gpt = WireModel(
-        id: 'gpt-5',
-        name: 'GPT-5',
-        provider: 'openai',
-        reasoning: false,
-        contextWindow: 128000,
-      );
-      s.ch.push(
-        ModelsList(inReplyTo: sent.id, models: const [opus, gpt], current: opus),
-      );
-      await future;
+    test(
+      'a same-name identity change invalidates cached and pending catalogues',
+      () async {
+        final s = await _setup();
+        addTearDown(s.cm.dispose);
+        addTearDown(s.repo.dispose);
+        const initial = RoomAnnounced(
+          peer: 'epk_actions',
+          roomId: 'main',
+          startedAt: 1,
+          model: 'Shared',
+          modelProvider: 'first',
+          modelId: 'shared',
+        );
+        var emitted = s.repo.activeRoomMetaStream.first;
+        s.ch.pushControl(initial);
+        expect((await emitted).modelProvider, 'first');
 
-      expect(prefs.providerFor('Claude Opus 4.7'), 'anthropic');
-      expect(prefs.modelLabel('GPT-5'), 'GPT-5 · openai');
-      s.cm.dispose();
-    });
+        void reply() => s.ch.push(
+          ModelsList(
+            inReplyTo: s.ch.sent.whereType<ListModels>().last.id,
+            models: const [],
+          ),
+        );
+        final prime = s.repo.listModels();
+        reply();
+        await prime;
+        final pending = s.repo.listModels(forceRefresh: true);
+
+        emitted = s.repo.activeRoomMetaStream.first;
+        s.ch.pushControl(
+          const RoomMetaUpdated(
+            peer: 'epk_actions',
+            roomId: 'main',
+            model: 'Shared',
+            modelProvider: 'second',
+            modelId: 'shared',
+            hasThinking: false,
+          ),
+        );
+        final switched = await emitted;
+        expect(switched.model, 'Shared');
+        expect(switched.modelProvider, 'second');
+        expect(switched.modelId, 'shared');
+        reply();
+        await pending;
+
+        final fresh = s.repo.listModels();
+        expect(s.ch.sent.whereType<ListModels>(), hasLength(3));
+        reply();
+        await fresh;
+      },
+    );
   });
 
   group('ActionsRepository — failure modes', () {
@@ -471,13 +485,15 @@ void main() {
       'fixes the Quick Actions sheet showing the previous chat model',
       () async {
         final s = await _setup();
-        // Two cwd-rooms on the same Mac, different models.
+        // Same display name, but only one room publishes identity.
         s.ch.pushControl(
           const RoomAnnounced(
             peer: 'epk_actions',
             roomId: 'main',
             startedAt: 1,
-            model: 'model-A',
+            model: 'Shared',
+            modelProvider: 'first',
+            modelId: 'shared',
           ),
         );
         s.ch.pushControl(
@@ -485,22 +501,19 @@ void main() {
             peer: 'epk_actions',
             roomId: 'work',
             startedAt: 2,
-            model: 'model-B',
+            model: 'Shared',
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 30));
-        // Active room is 'main' (the bound default) → model-A.
-        expect(s.repo.activeRoomMeta.model, 'model-A');
+        expect(s.repo.activeRoomMeta.modelProvider, 'first');
 
         // User opens the 'work' cwd chat → ChatViewModel calls switchRoom.
         s.cm.switchRoom('work');
         await Future<void>.delayed(const Duration(milliseconds: 30));
 
-        expect(
-          s.repo.activeRoomMeta.model,
-          'model-B',
-          reason: 'meta must follow the active room, not stay on chat 1',
-        );
+        expect(s.repo.activeRoomMeta.model, 'Shared');
+        expect(s.repo.activeRoomMeta.modelProvider, isNull);
+        expect(s.repo.activeRoomMeta.modelId, isNull);
         expect(s.repo.activeRoomMeta.roomId, 'work');
         s.cm.dispose();
       },

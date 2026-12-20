@@ -27,7 +27,6 @@
 
 import 'dart:async';
 
-import 'package:app/data/preferences/preferences.dart';
 import 'package:app/data/transport/channel.dart';
 import 'package:app/data/transport/connection_manager.dart';
 import 'package:app/domain/contracts/repository.dart';
@@ -40,6 +39,30 @@ class ModelsCatalogue {
   final List<WireModel> models;
   final WireModel? current;
   const ModelsCatalogue({required this.models, this.current});
+
+  /// The room's explicit pair outranks a potentially stale catalogue current.
+  /// Without a full pair, only a compatible, explicitly reported `current`
+  /// can identify a model; catalogue display names alone cannot.
+  WireModel? currentFor(ActiveRoomMeta meta) {
+    final provider = meta.modelProvider;
+    final id = meta.modelId;
+    final reported = current;
+    if (provider != null && id != null) {
+      for (final m in models) {
+        if (m.provider == provider && m.id == id) return m;
+      }
+      return reported?.provider == provider && reported?.id == id
+          ? reported
+          : null;
+    }
+    if (reported == null ||
+        (provider != null && provider != reported.provider) ||
+        (id != null && id != reported.id) ||
+        (meta.model?.isNotEmpty == true && meta.model != reported.name)) {
+      return null;
+    }
+    return reported;
+  }
 }
 
 /// Plan/28 Wave D — snapshot of the active room's meta, as broadcast
@@ -56,29 +79,31 @@ class ActiveRoomMeta {
   /// Display model name from `meta.model` (e.g. "Claude Opus 4.7").
   /// `null` until the Pi publishes it (or while disconnected).
   final String? model;
-  /// Current thinking level from `meta.thinking`. Forward-compat — the
-  /// relay does not yet flatten this field, so until the relay update
-  /// ships this is always `null` in production. Kept on the API
-  /// surface so the app stack lights up the moment the relay catches
-  /// up, no further app changes required.
+  final String? modelProvider;
+  final String? modelId;
+
+  /// Current thinking level from `meta.thinking`.
   final ThinkingLevel? thinking;
   const ActiveRoomMeta({
     this.peerEpk,
     this.roomId = 'main',
     this.model,
+    this.modelProvider,
+    this.modelId,
     this.thinking,
   });
+
+  (String?, String, String?, String?, String?) get modelScope =>
+      (peerEpk, roomId, model, modelProvider, modelId);
 
   @override
   bool operator ==(Object other) =>
       other is ActiveRoomMeta &&
-      other.peerEpk == peerEpk &&
-      other.roomId == roomId &&
-      other.model == model &&
+      other.modelScope == modelScope &&
       other.thinking == thinking;
 
   @override
-  int get hashCode => Object.hash(peerEpk, roomId, model, thinking);
+  int get hashCode => Object.hash(modelScope, thinking);
 }
 
 /// Typed failure thrown by [ActionsRepository] when an action cannot
@@ -170,11 +195,6 @@ class ActionsRepository extends Repository implements IActionsRepository {
   final ConnectionManager _conn;
   final Duration _timeout;
 
-  /// LOCAL (fenlyin): sink for the `model name → provider` index the UI needs
-  /// to name the provider of `room_meta.model` (which only carries the display
-  /// name). Optional so tests can build the repo without the app's store.
-  final Preferences? _prefs;
-
   StreamSubscription<ConnectionStatus>? _statusSub;
   StreamSubscription<ServerMessage>? _msgSub;
   StreamSubscription<Map<String, List<RoomInfo>>>? _roomsSub;
@@ -184,11 +204,8 @@ class ActionsRepository extends Repository implements IActionsRepository {
   final Map<String, ModelsCatalogue> _modelsCache = {};
   final Map<String, List<WireCommand>> _commandsCache = {};
 
-  /// Plan/28 Wave D — last model name we observed via `roomsStream`
-  /// per session key. Lets us detect "the model changed externally"
-  /// without invalidating the cache on the local round-trip we just
-  /// initiated (which has already cleared the cache directly).
-  final Map<String, String?> _lastKnownModelName = {};
+  final Map<String, (String?, String?, String?)> _lastKnownModel = {};
+  final Map<String, Object> _modelFetches = {};
 
   ActiveRoomMeta _activeRoomMeta = const ActiveRoomMeta();
   final _activeRoomMetaController =
@@ -196,10 +213,8 @@ class ActionsRepository extends Repository implements IActionsRepository {
 
   ActionsRepository(
     this._conn, {
-    Preferences? prefs,
     Duration timeout = const Duration(seconds: 15),
-  }) : _prefs = prefs,
-       _timeout = timeout {
+  }) : _timeout = timeout {
     _statusSub = _conn.statusStream.listen(_onStatus);
     _roomsSub = _conn.roomsStream.listen(_onRooms);
     _onStatus(_conn.status);
@@ -322,19 +337,18 @@ class ActionsRepository extends Repository implements IActionsRepository {
       peerEpk: epk,
       roomId: roomId,
       model: active?.model,
+      modelProvider: active?.modelProvider,
+      modelId: active?.modelId,
       thinking: active?.thinking,
     );
 
-    // Plan/28 Wave D — detect external model changes. The local
-    // `setModel` path already drops the cache directly; here we only
-    // care about transitions of model name learned via room broadcasts.
-    final key = '$epk|$roomId';
-    final previousModel = _lastKnownModelName[key];
-    final hadPreviousKnowledge = _lastKnownModelName.containsKey(key);
-    if (hadPreviousKnowledge && previousModel != next.model) {
-      _modelsCache.remove(key);
+    final key = _sessionKey();
+    final model = (next.model, next.modelProvider, next.modelId);
+    final previous = _lastKnownModel[key];
+    if (previous != null && previous != model) {
+      _invalidateModels(key);
     }
-    _lastKnownModelName[key] = next.model;
+    _lastKnownModel[key] = model;
 
     if (next == _activeRoomMeta) return;
     _activeRoomMeta = next;
@@ -373,7 +387,7 @@ class ActionsRepository extends Repository implements IActionsRepository {
     );
     // Invalidate the cached catalogue so the next picker open reflects
     // the new `current` highlight.
-    _modelsCache.remove(key);
+    _invalidateModels(key);
   }
 
   @override
@@ -448,26 +462,23 @@ class ActionsRepository extends Repository implements IActionsRepository {
       final cached = _modelsCache[key];
       if (cached != null) return cached;
     }
-    final result =
-        await _dispatch<ModelsCatalogue>((id) => ListModels(id: id));
-    _modelsCache[key] = result;
-    _recordProviders(result.models);
-    return result;
+    final fetch = Object();
+    _modelFetches[key] = fetch;
+    try {
+      final result = await _dispatch<ModelsCatalogue>(
+        (id) => ListModels(id: id),
+      );
+      if (identical(_modelFetches[key], fetch)) _modelsCache[key] = result;
+      return result;
+    } finally {
+      if (identical(_modelFetches[key], fetch)) _modelFetches.remove(key);
+    }
   }
 
-  /// LOCAL (fenlyin): remember `model name → provider` for every model the
-  /// catalogue lists. This is the only place the app learns a provider —
-  /// `room_meta.model` is a bare display name — so it feeds the label shown
-  /// on Home, in the chat top bar, in session info and in the quick actions
-  /// sheet. Persistence is fire-and-forget; the in-memory index updates
-  /// synchronously.
-  void _recordProviders(List<WireModel> models) {
-    final prefs = _prefs;
-    if (prefs == null || models.isEmpty) return;
-    // ignore: unawaited_futures — a failed write only loses the cache.
-    prefs.rememberModelProviders({
-      for (final m in models) m.name: m.provider,
-    });
+  void _invalidateModels(String key) {
+    _modelsCache.remove(key);
+    // A reply already in flight must not re-prime an invalidated cache.
+    _modelFetches.remove(key);
   }
 
   @override
@@ -523,7 +534,8 @@ class ActionsRepository extends Repository implements IActionsRepository {
     _failAllPending('disposed');
     _modelsCache.clear();
     _commandsCache.clear();
-    _lastKnownModelName.clear();
+    _lastKnownModel.clear();
+    _modelFetches.clear();
     _activeRoomMetaController.close();
     super.dispose();
   }

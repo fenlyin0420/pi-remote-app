@@ -666,6 +666,8 @@ class ConnectionManager extends Service {
         :final cwd,
         :final startedAt,
         :final model,
+        :final modelProvider,
+        :final modelId,
         :final thinking,
         :final working,
         :final context,
@@ -701,6 +703,8 @@ class ConnectionManager extends Service {
           cwd: cwd,
           startedAt: startedAt,
           model: model,
+          modelProvider: modelProvider,
+          modelId: modelId,
           thinking: thinking ?? preservedThinking,
           working: working ?? preservedWorking,
           // Plan/42 — same preserve convention as thinking/working.
@@ -744,6 +748,9 @@ class ConnectionManager extends Service {
         :final thinking,
         :final working,
         :final hasModel,
+        :final modelProvider,
+        :final modelId,
+        :final updatesModel,
         :final hasThinking,
         :final context,
       ):
@@ -760,6 +767,10 @@ class ConnectionManager extends Service {
         // (overwrite with null). Without this, a thinking-only update
         // would clobber the previously cached model with null.
         final nextModel = hasModel ? model : current.model;
+        final nextProvider = updatesModel
+            ? modelProvider
+            : current.modelProvider;
+        final nextId = updatesModel ? modelId : current.modelId;
         final nextThinking = hasThinking ? thinking : current.thinking;
         // Plan/32 — `working` is nullable-as-absent: null preserves the
         // cached value (e.g. a model-only update must not flip the dot),
@@ -770,6 +781,8 @@ class ConnectionManager extends Service {
         // null preserves the cached estimate, non-null replaces it.
         final nextContext = context ?? current.context;
         if (current.model == nextModel &&
+            current.modelProvider == nextProvider &&
+            current.modelId == nextId &&
             current.thinking == nextThinking &&
             current.working == nextWorking &&
             current.context == nextContext) {
@@ -777,6 +790,8 @@ class ConnectionManager extends Service {
         }
         list[idx] = current.copyWith(
           model: nextModel,
+          modelProvider: nextProvider,
+          modelId: nextId,
           thinking: nextThinking,
           working: nextWorking,
           context: nextContext,
@@ -792,17 +807,22 @@ class ConnectionManager extends Service {
         final existing = _roomsByPeer[key] ?? <RoomInfo>[];
         final byId = {for (final r in existing) r.roomId: r};
         for (final r in rooms) {
-          final preservedName = byId[r.roomId]?.name ?? r.name;
-          final preservedModel = r.model ?? byId[r.roomId]?.model;
+          final previous = byId[r.roomId];
+          final preservedName = previous?.name ?? r.name;
+          // A snapshot can omit identity (a legacy room). Even the same
+          // display name is not proof that the cached pair still applies.
+          final hasIdentity = r.modelProvider != null || r.modelId != null;
           // Plan/28 Wave D — same convention as model: keep the
           // previously-known thinking when the snapshot omits it.
-          final preservedThinking = r.thinking ?? byId[r.roomId]?.thinking;
+          final preservedThinking = r.thinking ?? previous?.thinking;
           byId[r.roomId] = RoomInfo(
             roomId: r.roomId,
             name: preservedName,
             cwd: r.cwd,
             startedAt: r.startedAt,
-            model: preservedModel,
+            model: hasIdentity ? r.model : r.model ?? previous?.model,
+            modelProvider: r.modelProvider,
+            modelId: r.modelId,
             thinking: preservedThinking,
             // Plan/32 — the snapshot is authoritative for live state:
             // `rooms_of` reads the current registry meta, so its
@@ -810,7 +830,7 @@ class ConnectionManager extends Service {
             working: r.working,
             // Plan/42 — context rides along with the Pi's registry meta;
             // a legacy Pi (no field) keeps the cached estimate.
-            context: r.context ?? byId[r.roomId]?.context,
+            context: r.context ?? previous?.context,
           );
         }
         final newList = byId.values.toList();
@@ -953,15 +973,31 @@ class ConnectionManager extends Service {
   /// STALE model cached — the top bar and the live-message captions then
   /// show the wrong model for the rest of the connection while the
   /// per-row history captions (read from the session file) are correct.
-  /// A history replay proves what model actually generated the reply,
-  /// so adopt it for the room. No-op when the value is unchanged.
-  void updateRoomModel(String epk, String roomId, String model) {
+  /// Adopt the model explicitly reported by the history snapshot. No-op
+  /// when both the display name and identity are unchanged.
+  void updateRoomModel(
+    String epk,
+    String roomId,
+    String model, {
+    String? modelProvider,
+    String? modelId,
+  }) {
     final key = toStandardB64(epk);
     final list = _roomsByPeer[key];
     if (list == null) return;
     final idx = list.indexWhere((r) => r.roomId == roomId);
-    if (idx < 0 || list[idx].model == model) return;
-    list[idx] = list[idx].copyWith(model: model);
+    if (idx < 0) return;
+    final current = list[idx];
+    if (current.model == model &&
+        current.modelProvider == modelProvider &&
+        current.modelId == modelId) {
+      return;
+    }
+    list[idx] = current.copyWith(
+      model: model,
+      modelProvider: modelProvider,
+      modelId: modelId,
+    );
     _scheduleRoomsEmit();
     // ignore: unawaited_futures
     _persistRoomsForPeer(key);
@@ -1021,6 +1057,8 @@ class ConnectionManager extends Service {
               cwd: c.cwd,
               startedAt: c.startedAt,
               model: c.model,
+              modelProvider: c.modelProvider,
+              modelId: c.modelId,
               context: c.context,
             ),
           )
@@ -1062,6 +1100,8 @@ class ConnectionManager extends Service {
             startedAt: r.startedAt,
             localName: localById[r.roomId],
             model: r.model,
+            modelProvider: r.modelProvider,
+            modelId: r.modelId,
             context: r.context,
           ),
         )
